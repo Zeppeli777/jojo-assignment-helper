@@ -4,11 +4,13 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [package]
 name = "jojo"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "既能替你写作业，又能教你掌握作业的 Rust Agent 内核"
 
 # 内部 crate 全部挂到 bin 上：`cargo check` 一条命令即可冒烟测试整个 workspace。

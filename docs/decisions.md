@@ -52,7 +52,7 @@
 - **S4 = 用户自设上限，可关闭**：费曼追问上限配置化，默认 5，`0 = 不限`。
 - **S5 = A**：讲通 = LLM 结构化判定（要点覆盖清单 + 关键错误列表）。
 
-## 遗留小项（不阻塞，随时补答）
-1. **LICENSE 选型**：建议 MIT，owner 拍板。
-2. **SearchProvider 默认实现**：owner 有没有现成搜索 API key（Tavily/Serper）？没有就先只做 web fetch，搜索留 trait。
-3. **多模态端点**：你的 OpenAI 兼容端点支持图片输入吗？不支持则 M4 视觉回路降级为「文字步骤 + 用户手动跟」。
+## 遗留小项（2026-11-01 已全部清零）
+1. **LICENSE = MIT**：已落 LICENSE 文件与 Cargo 元数据。
+2. **SearchProvider**：无现成 key。设计为**免费源多提供方链**（owner 提议 auto 切换 / multi 拼贴）：内置免 key 源（DuckDuckGo / SearxNG 公共实例 / Wikipedia API）+ 可选 keyed 源（Tavily/Serper，有 key 再接）；`MultiSearchProvider` 失败/限流自动切换到下一源，可选跨源结果合并。免 key 源是 best-effort（页面结构变动会挂），所以 keyed 源接口保留。
+3. **多模态**：owner 端点默认支持图片输入 → M4 视觉回路按原计划实现；「文字步骤版」仅保留为无多模态环境的兜底。

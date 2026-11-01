@@ -19,7 +19,7 @@
 - [ ] **M0-5 CLI**：clap 子命令 `jojo chat`（REPL：读一行 → 流式打字机输出）；`--provider mock|openai`；key/base_url 走环境变量 + 配置文件；界面常显本会话 token 累计用量，用户自行决定何时终止（Q7，不做熔断）。
 - [ ] **M0-6 测试**：wiremock 回放 SSE 分片（半包/乱序）；MockProvider 确定性断言。
 - [ ] **M0-7 tracing 接入**（`RUST_LOG` 控制）。
-- [ ] **M0-8 开源基线**（Q2）：LICENSE（选型待定，建议 MIT）+ GitHub Actions CI（fmt / clippy / test，windows + ubuntu 矩阵）+ README 英文摘要段。
+- [ ] **M0-8 开源基线**（Q2）：LICENSE（MIT，已落文件）+ GitHub Actions CI（fmt / clippy / test，windows + ubuntu 矩阵）+ README 英文摘要段。
 
 **验收**：`jojo chat --provider mock` 离线可用；配真实 key 后终端流式输出；CI 绿；`cargo test` 全绿。
 
@@ -41,7 +41,7 @@
 - [ ] **M2-2 宏观 Phase 状态机**：Draft→Analyzing→Planning→Gathering→Generating→Reviewing→Revising→AwaitingApproval→Archived，enum+match 编译期拒绝非法转移；任意状态可暂停/恢复/人工接管。
 - [ ] **M2-3 Workflow 定义解析**：YAML → 节点（role / tools / inputs / outputs / loop_to / max_revisions / **checkpoint**）。注：serde_yaml 已停止维护，届时在 serde_yml / serde_norway / TOML 之间定夺。
 - [ ] **M2-4 WorkflowEngine + 节点卡点审批（Q9）**：YAML 标记 `checkpoint` 的节点即人工卡点，位置与数量由用户自由定义（默认流水线卡在 plan 后 / review 后 / 归档前）；**goal 模式**（`--goal`）：自动推进全部节点，仅保留归档终检；「永不放行」清单在任何模式下硬拦。
-- [ ] **M2-5 默认流水线**：analyze → plan → gather → generate → review(loop≤2) → archive(human)。gather = 本地资料投喂 + 本地搜索 + web fetch + **可插拔 `SearchProvider`（Q8：Tavily/Serper 任接，配置选择）**。产出定位**直接可交**（Q5）：review 验收器含提交就绪检查（格式/完整性/引用），生成声明为配置项、默认关。
+- [ ] **M2-5 默认流水线**：analyze → plan → gather → generate → review(loop≤2) → archive(human)。gather = 本地资料投喂 + 本地搜索 + web fetch + **可插拔 `SearchProvider`（Q8 + 遗留②：内置免 key 源 DuckDuckGo / SearxNG / Wikipedia，keyed 源 Tavily/Serper 有 key 再接；`MultiSearchProvider` 失败自动切换、可选跨源合并）**。产出定位**直接可交**（Q5）：review 验收器含提交就绪检查（格式/完整性/引用），生成声明为配置项、默认关。
 - [ ] **M2-6 CLI**：`jojo run <file> [--goal]`、`jojo resume <id>`、`jojo artifacts ls/show/diff`；归档确认 = 工件清单 + 头部摘要 + diff 入口，y/N（S1）；不做预算熔断，随时 Ctrl+C、状态落盘可 resume（Q7）。
 - [ ] **M2-7 断点恢复测试**：进程 kill 后 `resume` 状态一致（状态即文件）。
 - [ ] **M2-8 发布**（Q2）：tag 触发 release workflow，产出 Windows/Linux 二进制。
@@ -62,7 +62,7 @@
 ## M4 — 实验与 GUI：computer-use + 手把手教学（Q3 新增，差异化大件）
 
 - [ ] **M4-1 computer-use 工具集**：截图捕获、键鼠注入、Windows UI Automation 读控件；新增 **GUI** 权限级（与 ReadOnly / Write / Exec 并列）挂进 ToolRegistry。
-- [ ] **M4-2 视觉回路**：截图 → 多模态模型决策下一步操作；每步截图落盘 ArtifactStore（`artifacts/screenshots/NN-*.png`），形成操作过程记录。
+- [ ] **M4-2 视觉回路**：截图 → 多模态模型决策下一步操作（遗留③：owner 端点默认支持图片输入）；每步截图落盘 ArtifactStore（`artifacts/screenshots/NN-*.png`），形成操作过程记录。
 - [ ] **M4-3 实验操作执行**：generate 节点可选 GUI 执行模式——在实验软件里按步骤完成操作，全程截图留证。
 - [ ] **M4-4 手把手教学模式 `jojo teach <assignment-id>`**：与代做分开的交互模式——agent 分步演示（每步附截图/说明）→ 用户跟做 → 校验用户界面状态（截图比对 / 用户确认）→ 下一步；产教学记录工件。
 - [ ] **M4-5 教学进度与回放**：步骤完成度追踪；事后可回放整个操作/教学过程。
@@ -81,10 +81,9 @@
 - 里程碑收尾：`cargo fmt` + `cargo clippy -- -D warnings` + `cargo test` 全绿；README 状态更新；打 tag `m0` / `m1` / …。
 - 开源工程化（Q2）：CI 常绿是合入前提；M2 起每次 tag 出二进制。
 - 测试策略：状态机用转移表驱动测试；LLM 一律 MockProvider，wiremock 只测协议解析；computer-use 工具用录制回放测。
-- 风险预案：结构化输出不稳 → 节点验收器 + 降温重试；TUI 卡顿 → buffer + 帧率节流；**computer-use 生态（Rust 侧 enigo / xcap / UIA）不成熟 → Windows 优先，视觉判定依赖多模态端点，端点不支持图片时教学模式先出文字步骤版**；Windows 终端 → 以 Windows Terminal 为目标并在 README 注明。
+- 风险预案：结构化输出不稳 → 节点验收器 + 降温重试；TUI 卡顿 → buffer + 帧率节流；**computer-use 生态（Rust 侧 enigo / xcap / UIA）不成熟 → Windows 优先，视觉判定依赖多模态端点（已确认支持；无多模态环境降级文字步骤版）**；**免 key 搜索源 best-effort（页面结构变动会挂）→ keyed 源接口常备**；Windows 终端 → 以 Windows Terminal 为目标并在 README 注明。
 
 ## 当前状态
 
-- ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）。
+- ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）；遗留小项清零（MIT / 免费搜索链 / 多模态可用）。
 - ⏭️ 下一步：T0 装工具链 → T1 `cargo check` → M0-1。
-- ❓ 遗留小项（不阻塞）：① LICENSE 选型（建议 MIT）② SearchProvider 默认实现（有无搜索 API key）③ 多模态端点是否可用（影响 M4 视觉回路）。
