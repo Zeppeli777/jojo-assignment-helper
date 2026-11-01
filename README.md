@@ -5,6 +5,7 @@
 把 [JojoCode](https://github.com/Zeppeli777/JojoCode)（仿 Claude Code 的 TS 编码 Agent）的内核重写为 Rust，并嫁接 [final-project](https://github.com/Zeppeli777/final-project) 的主题——Workflow Engine、状态机、审批网关、工件协议。
 
 - 设计方案：[docs/design.md](docs/design.md)
+- 需求问卷（已回答）：[docs/questions.md](docs/questions.md) → 决策记录：[docs/decisions.md](docs/decisions.md)
 - 开发计划：[PLAN.md](PLAN.md)
 
 ## 结构
@@ -25,6 +26,7 @@ cargo workspace：7 个库 crate + 1 个二进制。
 ## 状态
 
 - 2026-11-01：workspace 骨架初始化完成（零第三方依赖），待安装 Rust 工具链后 `cargo check` 验证。
+- 需求问卷 14 题已回答并落定（见 docs/decisions.md）：理工科作业为主，新增 computer-use 工具与「手把手教学」模式（M4），审批采用节点卡点 + goal 模式。
 - 当前进度与下一步：见 [PLAN.md](PLAN.md)。
 
 ## 终端要求
