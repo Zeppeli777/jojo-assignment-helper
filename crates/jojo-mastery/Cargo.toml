@@ -1,0 +1,5 @@
+[package]
+name = "jojo-mastery"
+version.workspace = true
+edition.workspace = true
+description = "费曼教练、概念卡、掌握度报告"

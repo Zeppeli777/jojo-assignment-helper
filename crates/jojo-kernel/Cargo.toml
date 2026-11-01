@@ -1,0 +1,5 @@
+[package]
+name = "jojo-kernel"
+version.workspace = true
+edition.workspace = true
+description = "核心库：两态状态机、ToolRegistry、WorkflowEngine、ApprovalGateway、ArtifactStore、EventBus"

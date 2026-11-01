@@ -1,0 +1,26 @@
+[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[package]
+name = "jojo"
+version.workspace = true
+edition.workspace = true
+description = "既能替你写作业，又能教你掌握作业的 Rust Agent 内核"
+
+# 内部 crate 全部挂到 bin 上：`cargo check` 一条命令即可冒烟测试整个 workspace。
+[dependencies]
+jojo-kernel = { path = "crates/jojo-kernel" }
+jojo-llm = { path = "crates/jojo-llm" }
+jojo-tools = { path = "crates/jojo-tools" }
+jojo-workflow = { path = "crates/jojo-workflow" }
+jojo-mastery = { path = "crates/jojo-mastery" }
+jojo-tui = { path = "crates/jojo-tui" }
+jojo-server = { path = "crates/jojo-server" }
+
+# 计划选型（详见 docs/design.md「技术选型」表）：tokio / reqwest + eventsource-stream /
+# serde + schemars / handlebars / ratatui + crossterm / ignore / thiserror + anyhow /
+# tracing / wiremock。当前刻意保持零第三方依赖，各里程碑首次引入时再 pin 具体版本。

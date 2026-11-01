@@ -1,0 +1,5 @@
+[package]
+name = "jojo-workflow"
+version.workspace = true
+edition.workspace = true
+description = "作业流水线：节点=角色 agent（prompt+工具子集+验收器），默认流水线 + YAML 自定义"

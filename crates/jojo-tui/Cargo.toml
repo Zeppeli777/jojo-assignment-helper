@@ -1,0 +1,5 @@
+[package]
+name = "jojo-tui"
+version.workspace = true
+edition.workspace = true
+description = "ratatui 前端：会话视图 / 流程进度 / 审批弹窗 / 工件浏览器"

@@ -1,0 +1,5 @@
+[package]
+name = "jojo-server"
+version.workspace = true
+edition.workspace = true
+description = "（M4 可选）axum REST，兼容 final-project 的 API 语义，接 dashboard"

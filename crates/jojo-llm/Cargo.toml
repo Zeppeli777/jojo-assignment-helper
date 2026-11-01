@@ -1,0 +1,5 @@
+[package]
+name = "jojo-llm"
+version.workspace = true
+edition.workspace = true
+description = "Provider trait + OpenAI/Anthropic 兼容客户端、SSE 流式、重试"
