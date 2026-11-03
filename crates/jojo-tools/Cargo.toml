@@ -2,4 +2,22 @@
 name = "jojo-tools"
 version.workspace = true
 edition.workspace = true
-description = "内置工具：fs 读/写/patch、shell、搜索(ignore)、web fetch、md/docx 导出"
+description = "内置工具：fs 读/写/patch、shell（Git Bash/PowerShell 双实现）、搜索(ignore)、web fetch"
+
+[dependencies]
+async-trait = { workspace = true }
+ignore = { workspace = true }
+jojo-kernel = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+schemars = { version = "1", features = ["derive"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+jojo-llm = { workspace = true }
+tempfile = { workspace = true }
+wiremock = { workspace = true }

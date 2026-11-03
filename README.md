@@ -8,6 +8,36 @@
 - 需求问卷（已回答）：[docs/questions.md](docs/questions.md) → 决策记录：[docs/decisions.md](docs/decisions.md)
 - 开发计划：[PLAN.md](PLAN.md)
 
+## English Summary
+
+**jojo-assignment-helper** is a kernel-first, pure-Rust homework agent: the core is a set of
+libraries (LLM provider abstraction with streaming, an explicit two-level state machine,
+a tool registry with permission tiers, a workflow engine with human approval checkpoints,
+and a file-based artifact protocol), and the CLI/TUI are just the first frontends.
+
+- **Do the homework** — one command runs a multi-role pipeline (analyze → plan → gather →
+  generate → review → archive) with human checkpoints, and every artifact lands on disk as
+  git-diffable files.
+- **Master the homework** — after submitting, a built-in Feynman coach quizzes you on the
+  concepts (professional terms kept intact), producing concept cards and a mastery report.
+
+Current status: **M1 complete** — everything from M0 (streaming chat REPL, deterministic
+`MockProvider` that works offline with no API key, OpenAI-compatible provider with a
+configurable `base_url`, SSE incremental parsing, 429/5xx retry, `tracing`) plus:
+
+- a `Tool` trait with `schemars`-derived JSON Schemas, permission tiers
+  (ReadOnly/Write/Exec) and a `ToolRegistry` that mounts tool subsets per role;
+- an explicit ReAct state machine (Thinking→Acting→Observing→Done, transition table
+  under test) driving provider → tools → approval → result feedback;
+- an approval gateway (glob allowlist, never-allow list, `y/n/edit` approval, JSONL
+  audit log) and built-in tools: read / write / patch / shell (Git Bash + PowerShell,
+  UTF-8/UTF-16 decoding) / search (gitignore-aware) / web fetch;
+- two frontends: `jojo chat --tools` (CLI approval) and `jojo tui` (ratatui: chat flow,
+  tool cards, approval dialog, frame-throttled streaming).
+
+See [PLAN.md](PLAN.md) for the roadmap (M2: workflow engine — the milestone where the
+"kernel" comes alive).
+
 ## 结构
 
 cargo workspace：7 个库 crate + 1 个二进制。
@@ -23,8 +53,37 @@ cargo workspace：7 个库 crate + 1 个二进制。
 | `jojo-server` | （M4 可选）axum REST，兼容 final-project 的 API 语义 |
 | `src/`（bin `jojo`） | 二进制入口 |
 
+## 快速开始
+
+```bash
+cargo run -- chat                       # 纯对话 REPL（mock 后端：离线可演示，无需 key）
+cargo run -- chat --provider openai     # 纯对话 REPL（OpenAI 兼容端点，需要 key）
+cargo run -- chat --tools               # ReAct agent：内置工具 + CLI 审批（y/n/e）
+cargo run -- tui                        # ratatui 前端（会话流/工具卡片/审批弹窗）
+```
+
+agent 模式工具集：read / write / patch / shell / search / web_fetch。
+危险操作（write/shell）默认弹审批：CLI 里输 `y`/`n`/`e`（e = 编辑参数后批准）；
+TUI 里按 `y`/`n`/`e`。审批决定全部写 `.jojo/audit.log`（JSONL）。
+
+配置优先级：CLI 参数 > 环境变量（`JOJO_*`）> `./jojo.toml` > 默认值。
+
+| 环境变量 / 配置项 | 说明 |
+|---|---|
+| `JOJO_API_KEY` / `api_key` | API key（openai 后端必需） |
+| `JOJO_BASE_URL` / `base_url` | 如 `https://api.deepseek.com/v1`（默认 OpenAI 官方） |
+| `JOJO_MODEL` / `model` | 模型名（默认 `gpt-4o-mini`） |
+| `JOJO_PROVIDER` / `provider` | `mock`（默认）或 `openai` |
+| `JOJO_SYSTEM` / `system` | system prompt |
+| `JOJO_SHELL_BACKEND` / `shell_backend` | shell 工具后端：`git-bash`（默认）或 `powershell` |
+
+REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常显本会话 token 累计用量。
+日志走 `RUST_LOG`（默认 `info`，`RUST_LOG=debug` 看请求细节）。
+
 ## 状态
 
+- 2026-11-03：**M1 完成**（M1-7 可选未做）——Tool 体系 + ReAct 状态机 + 审批网关 + 六件套工具 + handlebars 提示词 + TUI；CLI `chat --tools` / `tui` 两个前端。161 个测试全绿，`cargo fmt` / `clippy -D warnings` 通过。
+- 2026-11-03：**M0 完成**（类型层 + MockProvider + OpenAI 兼容流式 + 重试 + chat REPL + 单测/集成测试 + CI 基线）。
 - 2026-11-01：workspace 骨架初始化完成（零第三方依赖），待安装 Rust 工具链后 `cargo check` 验证。
 - 需求问卷 14 题已回答并落定（见 docs/decisions.md）：理工科作业为主，新增 computer-use 工具与「手把手教学」模式（M4），审批采用节点卡点 + goal 模式。
 - 当前进度与下一步：见 [PLAN.md](PLAN.md)。

@@ -15,14 +15,50 @@ description = "既能替你写作业，又能教你掌握作业的 Rust Agent �
 
 # 内部 crate 全部挂到 bin 上：`cargo check` 一条命令即可冒烟测试整个 workspace。
 [dependencies]
-jojo-kernel = { path = "crates/jojo-kernel" }
-jojo-llm = { path = "crates/jojo-llm" }
-jojo-tools = { path = "crates/jojo-tools" }
+jojo-kernel = { workspace = true }
+jojo-llm = { workspace = true }
+jojo-tools = { workspace = true }
 jojo-workflow = { path = "crates/jojo-workflow" }
 jojo-mastery = { path = "crates/jojo-mastery" }
-jojo-tui = { path = "crates/jojo-tui" }
+jojo-tui = { workspace = true }
 jojo-server = { path = "crates/jojo-server" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+clap = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
-# 计划选型（详见 docs/design.md「技术选型」表）：tokio / reqwest + eventsource-stream /
-# serde + schemars / handlebars / ratatui + crossterm / ignore / thiserror + anyhow /
-# tracing / wiremock。当前刻意保持零第三方依赖，各里程碑首次引入时再 pin 具体版本。
+# 计划选型（详见 docs/design.md「技术选型」表）。版本在此统一 pin，
+# 各 crate 通过 `xxx.workspace = true` 引用，升级只改这一处。
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "default-tls"] }
+eventsource-stream = "0.2"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+async-trait = "0.1"
+wiremock = "0.6"
+glob = "0.3"
+handlebars = "6"
+ignore = "0.4"
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+regex = "1"
+tempfile = "3"
+# 内部 crate
+jojo-llm = { path = "crates/jojo-llm" }
+jojo-kernel = { path = "crates/jojo-kernel" }
+jojo-tools = { path = "crates/jojo-tools" }
+jojo-tui = { path = "crates/jojo-tui" }

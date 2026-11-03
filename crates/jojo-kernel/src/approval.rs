@@ -1,0 +1,472 @@
+//! 审批网关（PLAN.md M1-3）。
+//!
+//! - Write/Exec 级工具调用默认进审批；CLI y/n 先行，TUI 弹窗随后（都是
+//!   [`Approver`] 的实现，网关本身不关心前端长什么样）；
+//! - glob 白名单自动放行；「永不放行」清单硬拦（`rm -rf` 等）；
+//! - 全部决定（含自动放行/硬拦）写 audit log（JSONL，内存或文件）；
+//! - 节点级卡点在 M2 落地（Q9）——本模块只管单次工具调用级审批。
+//!
+//! 匹配语义：白名单/黑名单都是 glob，`*` 允许跨越 `/`（`require_literal_
+//! separator = false`），大小写不敏感——黑名单宁可多拦。
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use glob::{MatchOptions, Pattern};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::tool::Permission;
+
+/// 审批决定。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// 批准（按原参数执行）。
+    Approve,
+    /// 拒绝（工具不执行，结果以错误形式回喂 LLM）。
+    Deny,
+    /// 用户编辑参数后批准（TUI/CLI 的 edit 模式）：携带编辑后的参数 JSON。
+    Edit(serde_json::Value),
+}
+
+impl Decision {
+    /// 是否放行（Approve / Edit 都放行）。
+    pub fn is_approved(&self) -> bool {
+        matches!(self, Self::Approve | Self::Edit(_))
+    }
+}
+
+/// 一次审批请求（由 runner 在调用非只读工具前构造）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ApprovalRequest {
+    pub tool: String,
+    /// 审批目标：文件路径或 shell 命令。
+    pub target: String,
+    pub permission: Permission,
+    /// 完整工具参数（供前端展示/edit）。
+    pub args: Value,
+}
+
+/// 审批前端。CLI 版在 stdin 上问 y/n；TUI 版把请求转给 UI 弹窗。
+#[async_trait]
+pub trait Approver: Send + Sync {
+    async fn request(&self, req: &ApprovalRequest) -> Decision;
+}
+
+/// 永远放行的审批器（测试 / 明确信任的场景用）。
+pub struct AutoApprove;
+
+#[async_trait]
+impl Approver for AutoApprove {
+    async fn request(&self, _req: &ApprovalRequest) -> Decision {
+        Decision::Approve
+    }
+}
+
+/// 永远拒绝的审批器。
+pub struct AutoDeny;
+
+#[async_trait]
+impl Approver for AutoDeny {
+    async fn request(&self, _req: &ApprovalRequest) -> Decision {
+        Decision::Deny
+    }
+}
+
+// ---------------------------------------------------------------- audit log
+
+/// 一条审计记录。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    /// Unix 毫秒时间戳。
+    pub ts_ms: u64,
+    pub tool: String,
+    pub target: String,
+    pub permission: Permission,
+    pub decision: Decision,
+    /// 决定来源：`never_list` | `whitelist` | `session` | `user`。
+    pub source: String,
+}
+
+enum AuditSink {
+    Memory(Mutex<Vec<AuditEntry>>),
+    File(Mutex<std::fs::File>),
+}
+
+/// 审计日志：全部审批决定落这里（内存或文件 JSONL）。
+pub struct AuditLog {
+    sink: AuditSink,
+}
+
+impl std::fmt::Debug for AuditLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.sink {
+            AuditSink::Memory(_) => f.debug_struct("AuditLog").field("sink", &"memory").finish(),
+            AuditSink::File(_) => f.debug_struct("AuditLog").field("sink", &"file").finish(),
+        }
+    }
+}
+
+impl AuditLog {
+    /// 内存审计（测试用）。
+    pub fn memory() -> Self {
+        Self {
+            sink: AuditSink::Memory(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// 文件审计（JSONL 追加写）。
+    pub fn file(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        Ok(Self {
+            sink: AuditSink::File(Mutex::new(file)),
+        })
+    }
+
+    /// 记录一条决定。写失败只告警不阻断（审批本身已经完成）。
+    pub fn record(&self, entry: AuditEntry) {
+        match &self.sink {
+            AuditSink::Memory(entries) => {
+                entries.lock().expect("audit 锁中毒").push(entry);
+            }
+            AuditSink::File(file) => {
+                use std::io::Write;
+                let mut file = file.lock().expect("audit 锁中毒");
+                let line = serde_json::to_string(&entry).expect("AuditEntry 序列化不应失败");
+                if let Err(e) = writeln!(file, "{line}") {
+                    tracing::warn!(error = %e, "audit log 写入失败");
+                }
+            }
+        }
+    }
+
+    /// 取出全部记录（仅内存 sink 有意义；文件 sink 返回空表）。
+    pub fn entries(&self) -> Vec<AuditEntry> {
+        match &self.sink {
+            AuditSink::Memory(entries) => entries.lock().expect("audit 锁中毒").clone(),
+            AuditSink::File(_) => Vec::new(),
+        }
+    }
+}
+
+/// 当前 Unix 毫秒时间戳。
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- gateway
+
+/// glob 匹配选项：`*` 跨 `/`、大小写不敏感（见模块文档）。
+fn match_options() -> MatchOptions {
+    MatchOptions {
+        case_sensitive: false,
+        require_literal_separator: false,
+        require_literal_leading_dot: false,
+    }
+}
+
+fn matches_any(patterns: &[Pattern], target: &str) -> bool {
+    let opts = match_options();
+    patterns.iter().any(|p| p.matches_with(target, opts))
+}
+
+/// 默认「永不放行」清单：破坏性命令，任何模式下硬拦。
+pub fn default_never_allow() -> Vec<&'static str> {
+    vec![
+        "rm -rf *",
+        "rm -fr *",
+        "rm -r *",
+        "rm -R *",
+        "del /s *",
+        "deltree*",
+        "format *",
+        "mkfs*",
+        "dd if=*",
+        "> /dev/sd*",
+        "shutdown*",
+        "reboot*",
+        "diskpart*",
+        ":(){*",
+        "chmod -R 777 /*",
+    ]
+}
+
+/// 审批网关。
+pub struct ApprovalGateway {
+    whitelist: Vec<Pattern>,
+    never_allow: Vec<Pattern>,
+    approver: Box<dyn Approver>,
+    audit: AuditLog,
+    /// 用户选择「本次会话内放行同类目标」后记忆的模式。
+    session_allowed: Mutex<Vec<Pattern>>,
+    /// 可选事件广播（TUI 展示审批动态；与 ReActAgent 的 EventBus 同源）。
+    events: Option<tokio::sync::broadcast::Sender<crate::react::AgentEvent>>,
+}
+
+impl std::fmt::Debug for ApprovalGateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalGateway")
+            .field("whitelist", &self.whitelist.len())
+            .field("never_allow", &self.never_allow.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// [`ApprovalGateway`] 构建器。
+pub struct ApprovalGatewayBuilder {
+    whitelist: Vec<Pattern>,
+    never_allow: Vec<Pattern>,
+    approver: Box<dyn Approver>,
+    audit: AuditLog,
+    events: Option<tokio::sync::broadcast::Sender<crate::react::AgentEvent>>,
+}
+
+impl ApprovalGateway {
+    pub fn builder(approver: Box<dyn Approver>) -> ApprovalGatewayBuilder {
+        ApprovalGatewayBuilder {
+            whitelist: Vec::new(),
+            never_allow: default_never_allow()
+                .into_iter()
+                .map(|p| Pattern::new(p).expect("内置黑名单模式编译失败"))
+                .collect(),
+            approver,
+            audit: AuditLog::memory(),
+            events: None,
+        }
+    }
+
+    pub fn audit(&self) -> &AuditLog {
+        &self.audit
+    }
+
+    /// 核心判定。返回决定并写审计；不 panic。
+    ///
+    /// 优先级：永不放行清单 > 本会话记忆 > 白名单 > 人工审批。
+    pub async fn check(
+        &self,
+        tool: &str,
+        target: &str,
+        permission: Permission,
+        args: Value,
+    ) -> Decision {
+        let request = ApprovalRequest {
+            tool: tool.to_string(),
+            target: target.to_string(),
+            permission,
+            args,
+        };
+
+        // 1. 永不放行：硬拦
+        if matches_any(&self.never_allow, target) {
+            self.decide(&request, &Decision::Deny, "never_list");
+            return Decision::Deny;
+        }
+        // 2. 本会话已放行的同类目标
+        {
+            let session = self.session_allowed.lock().expect("session 锁中毒");
+            if matches_any(&session, target) {
+                drop(session);
+                self.decide(&request, &Decision::Approve, "session");
+                return Decision::Approve;
+            }
+        }
+        // 3. 白名单自动放行
+        if matches_any(&self.whitelist, target) {
+            self.decide(&request, &Decision::Approve, "whitelist");
+            return Decision::Approve;
+        }
+        // 4. 人工审批
+        let decision = self.approver.request(&request).await;
+        self.decide(&request, &decision, "user");
+        decision
+    }
+
+    fn decide(&self, request: &ApprovalRequest, decision: &Decision, source: &'static str) {
+        let source = source.to_string();
+        tracing::info!(
+            tool = %request.tool,
+            target = %request.target,
+            permission = %request.permission.as_str(),
+            decision = ?decision,
+            %source,
+            "审批决定"
+        );
+        self.audit.record(AuditEntry {
+            ts_ms: now_ms(),
+            tool: request.tool.clone(),
+            target: request.target.clone(),
+            permission: request.permission,
+            decision: decision.clone(),
+            source: source.clone(),
+        });
+        if let Some(tx) = &self.events {
+            let _ = tx.send(crate::react::AgentEvent::Approval {
+                request: request.clone(),
+                decision: decision.clone(),
+                source,
+            });
+        }
+    }
+}
+
+impl ApprovalGatewayBuilder {
+    /// 白名单模式（glob）。
+    pub fn whitelist(mut self, patterns: &[&str]) -> Self {
+        self.whitelist = patterns
+            .iter()
+            .map(|p| Pattern::new(p).unwrap_or_else(|e| panic!("白名单模式 {p:?} 编译失败: {e}")))
+            .collect();
+        self
+    }
+
+    /// 追加「永不放行」模式。
+    pub fn never_allow(mut self, patterns: &[&str]) -> Self {
+        for p in patterns {
+            self.never_allow
+                .push(Pattern::new(p).unwrap_or_else(|e| panic!("黑名单模式 {p:?} 编译失败: {e}")));
+        }
+        self
+    }
+
+    pub fn audit(mut self, audit: AuditLog) -> Self {
+        self.audit = audit;
+        self
+    }
+
+    /// 接上事件广播（TUI 用）。
+    pub fn events(mut self, tx: tokio::sync::broadcast::Sender<crate::react::AgentEvent>) -> Self {
+        self.events = Some(tx);
+        self
+    }
+
+    pub fn build(self) -> ApprovalGateway {
+        ApprovalGateway {
+            whitelist: self.whitelist,
+            never_allow: self.never_allow,
+            approver: self.approver,
+            audit: self.audit,
+            session_allowed: Mutex::new(Vec::new()),
+            events: self.events,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::Permission;
+    use serde_json::json;
+
+    fn gateway(approver: Box<dyn Approver>) -> ApprovalGateway {
+        ApprovalGateway::builder(approver).build()
+    }
+
+    #[tokio::test]
+    async fn never_allow_blocks_even_with_auto_approve() {
+        let g = gateway(Box::new(AutoApprove));
+        let d = g
+            .check("shell", "rm -rf /important", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(d, Decision::Deny);
+        let entries = g.audit().entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, "never_list");
+        assert_eq!(entries[0].decision, Decision::Deny);
+    }
+
+    #[tokio::test]
+    async fn whitelist_auto_approves() {
+        let g = ApprovalGateway::builder(Box::new(AutoDeny))
+            .whitelist(&["workspace/**"])
+            .build();
+        let d = g
+            .check(
+                "write",
+                "workspace/notes/a.md",
+                Permission::Write,
+                json!({}),
+            )
+            .await;
+        assert_eq!(d, Decision::Approve);
+        assert_eq!(g.audit().entries()[0].source, "whitelist");
+        // 白名单外仍然拒绝
+        let d = g
+            .check("write", "outside/b.md", Permission::Write, json!({}))
+            .await;
+        assert_eq!(d, Decision::Deny);
+    }
+
+    #[tokio::test]
+    async fn approver_is_asked_when_no_pattern_matches() {
+        // AutoDeny 代表「用户拒绝」
+        let g = gateway(Box::new(AutoDeny));
+        let d = g
+            .check("shell", "git status", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(d, Decision::Deny);
+        assert_eq!(g.audit().entries()[0].source, "user");
+    }
+
+    #[tokio::test]
+    async fn never_allow_beats_whitelist() {
+        let g = ApprovalGateway::builder(Box::new(AutoApprove))
+            .whitelist(&["**"])
+            .build();
+        let d = g
+            .check("shell", "rm -rf build", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(d, Decision::Deny, "黑名单必须压过白名单");
+    }
+
+    #[tokio::test]
+    async fn audit_records_every_decision() {
+        let g = gateway(Box::new(AutoApprove));
+        g.check("write", "a.md", Permission::Write, json!({"path":"a.md"}))
+            .await;
+        g.check("shell", "rm -rf x", Permission::Exec, json!({}))
+            .await;
+        let entries = g.audit().entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].source, "user");
+        assert_eq!(entries[1].source, "never_list");
+        assert!(entries[0].ts_ms > 0);
+    }
+
+    #[tokio::test]
+    async fn glob_is_case_insensitive_and_crosses_separators() {
+        let g = ApprovalGateway::builder(Box::new(AutoDeny))
+            .whitelist(&["Notes/**"])
+            .build();
+        // 大小写不敏感 + * 跨目录
+        assert_eq!(
+            g.check("write", "notes/deep/a.md", Permission::Write, json!({}))
+                .await,
+            Decision::Approve
+        );
+    }
+
+    #[tokio::test]
+    async fn file_audit_writes_jsonl() {
+        let dir = std::env::temp_dir().join(format!("jojo-audit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audit.log");
+        let audit = AuditLog::file(&path).unwrap();
+        let g = ApprovalGateway::builder(Box::new(AutoApprove))
+            .audit(audit)
+            .build();
+        g.check("write", "a.md", Permission::Write, json!({})).await;
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line: AuditEntry = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line.tool, "write");
+        assert_eq!(line.decision, Decision::Approve);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -3,3 +3,17 @@ name = "jojo-llm"
 version.workspace = true
 edition.workspace = true
 description = "Provider trait + OpenAI/Anthropic 兼容客户端、SSE 流式、重试"
+
+[dependencies]
+async-trait = { workspace = true }
+eventsource-stream = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+wiremock = { workspace = true }

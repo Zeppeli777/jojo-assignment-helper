@@ -2,4 +2,16 @@
 name = "jojo-tui"
 version.workspace = true
 edition.workspace = true
-description = "ratatui 前端：会话视图 / 流程进度 / 审批弹窗 / 工件浏览器"
+description = "ratatui 前端：会话流 / 工具调用卡片 / 审批弹窗（y/n/edit）/ token 用量"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+crossterm = { workspace = true }
+futures = { workspace = true }
+jojo-kernel = { workspace = true }
+jojo-llm = { workspace = true }
+ratatui = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

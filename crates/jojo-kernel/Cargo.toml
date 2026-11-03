@@ -3,3 +3,16 @@ name = "jojo-kernel"
 version.workspace = true
 edition.workspace = true
 description = "核心库：两态状态机、ToolRegistry、WorkflowEngine、ApprovalGateway、ArtifactStore、EventBus"
+
+[dependencies]
+async-trait = { workspace = true }
+futures = { workspace = true }
+glob = "0.3"
+handlebars = "6"
+jojo-llm = { workspace = true }
+schemars = { version = "1", features = ["derive"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

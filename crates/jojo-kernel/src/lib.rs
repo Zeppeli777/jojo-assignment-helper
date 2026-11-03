@@ -1,10 +1,34 @@
 //! jojo-kernel：核心库（kernel-first 的"内核"）。
 //!
-//! 规划内容（随里程碑落地，见 PLAN.md）：
-//! - 两态状态机：宏观 Workflow 状态机（Draft→…→Archived）+ 微观 ReAct 循环
-//!   （Thinking→Acting→Observing→Done），全部 enum + match，编译器强制穷尽转移
-//! - `ToolRegistry`：`Tool` trait 注册表与权限分级（ReadOnly | Write | Exec）
-//! - `WorkflowEngine`：YAML 定义的作业流水线调度
-//! - `ApprovalGateway`：Write/Exec 审批队列 + glob 白名单 + audit log
-//! - `ArtifactStore`：`.jojo/assignments/<id>/` 纯文件工件协议（状态即文件，重启无损）
-//! - `EventBus`：tokio mpsc 事件总线，任意状态可暂停/恢复/人工接管
+//! 已落地：
+//! - [`tool`]：`Tool` trait + schemars schema + 权限分级（ReadOnly/Write/Exec/Gui）
+//! - [`registry`]：`ToolRegistry` 按名字/权限天花板过滤工具子集
+//! - [`react`]：微观 ReAct 状态机（Thinking→Acting→Observing→Done，显式转移表）
+//!   + [`ReActAgent`] runner + broadcast [`EventBus`]
+//! - [`approval`]：审批网关（glob 白名单 + 永不放行清单 + Approver + JSONL audit log）
+//! - [`prompt`]：handlebars system prompt 模板（随工具集变化）
+//!
+//! 规划中（后续里程碑）：
+//! - 宏观 Workflow 状态机（Draft→…→Archived）与 `WorkflowEngine`（M2）
+//! - `ArtifactStore`：`.jojo/assignments/<id>/` 纯文件工件协议（M2）
+
+pub mod approval;
+pub mod prompt;
+pub mod react;
+pub mod registry;
+pub mod tool;
+
+pub use approval::{
+    ApprovalGateway, ApprovalRequest, Approver, AuditEntry, AuditLog, AutoApprove, AutoDeny,
+    Decision, default_never_allow,
+};
+pub use prompt::{
+    DEFAULT_REACT_TEMPLATE, PromptError, PromptRenderer, REACT_TEMPLATE_NAME, ReactPromptData,
+    ToolBrief, build_react_system_prompt,
+};
+pub use react::{
+    AgentEvent, EventBus, InvalidTransition, MicroState, ReActAgent, ReActConfig, ReactError,
+    ReactEvent,
+};
+pub use registry::ToolRegistry;
+pub use tool::{Ctx, Permission, Tool, ToolError, ToolOutput, ToolSchema, schema_for, schema_of};

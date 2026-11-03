@@ -5,33 +5,33 @@
 
 ## 环境准备（M0 前置）
 
-- [ ] **T0 安装 Rust 工具链**：rustup（winget 装 `Rustlang.Rustup` 或官网 rustup-init.exe），默认 `stable-x86_64-pc-windows-msvc`（需要 VS Build Tools 的「C++ 生成工具」工作负载；不想装 VS 就选 `x86_64-pc-windows-gnu`）。装完 `cargo --version` 可用。
-- [ ] **T1 骨架冒烟**：`cargo check` 首次通过（验证 7 crate + bin 的 workspace 结构）。
+- [x] **T0 安装 Rust 工具链**：rustup（winget 装 `Rustlang.Rustup` 或官网 rustup-init.exe），默认 `stable-x86_64-pc-windows-msvc`（需要 VS Build Tools 的「C++ 生成工具」工作负载；不想装 VS 就选 `x86_64-pc-windows-gnu`）。装完 `cargo --version` 可用。
+- [x] **T1 骨架冒烟**：`cargo check` 首次通过（验证 7 crate + bin 的 workspace 结构）。
 
 ## M0 — 骨架 + LLM 流式 + echo REPL（周末级）
 
 目标：无 key 可演示（Mock），有 key 可真实流式。
 
-- [ ] **M0-1 类型层**：`ChatRequest` / `ChatResponse` / `Message` / `StreamEvent`，`Provider` trait（`complete` + `stream`）——抽象从第一天按多协议设计（Q6）。
-- [ ] **M0-2 MockProvider**：脚本化确定性输出（按输入序列返回预置回复），作为默认 provider 与全部单测的假 LLM。
-- [ ] **M0-3 OpenAI 兼容 Provider**：reqwest + eventsource-stream，SSE 增量解析（含半包/乱序分片）；`base_url` 可配，OpenAI/DeepSeek/本地 vLLM 通吃（Q6：Anthropic 后续另做，trait 已抽象）。
-- [ ] **M0-4 重试与超时**：429/5xx 指数退避；流中断简单策略：报错上抛。
-- [ ] **M0-5 CLI**：clap 子命令 `jojo chat`（REPL：读一行 → 流式打字机输出）；`--provider mock|openai`；key/base_url 走环境变量 + 配置文件；界面常显本会话 token 累计用量，用户自行决定何时终止（Q7，不做熔断）。
-- [ ] **M0-6 测试**：wiremock 回放 SSE 分片（半包/乱序）；MockProvider 确定性断言。
-- [ ] **M0-7 tracing 接入**（`RUST_LOG` 控制）。
-- [ ] **M0-8 开源基线**（Q2）：LICENSE（MIT，已落文件）+ GitHub Actions CI（fmt / clippy / test，windows + ubuntu 矩阵）+ README 英文摘要段。
+- [x] **M0-1 类型层**：`ChatRequest` / `ChatResponse` / `Message` / `StreamEvent`，`Provider` trait（`complete` + `stream`）——抽象从第一天按多协议设计（Q6）。
+- [x] **M0-2 MockProvider**：脚本化确定性输出（按输入序列返回预置回复），作为默认 provider 与全部单测的假 LLM。
+- [x] **M0-3 OpenAI 兼容 Provider**：reqwest + eventsource-stream，SSE 增量解析（含半包/乱序分片）；`base_url` 可配，OpenAI/DeepSeek/本地 vLLM 通吃（Q6：Anthropic 后续另做，trait 已抽象）。
+- [x] **M0-4 重试与超时**：429/5xx 指数退避；流中断简单策略：报错上抛。
+- [x] **M0-5 CLI**：clap 子命令 `jojo chat`（REPL：读一行 → 流式打字机输出）；`--provider mock|openai`；key/base_url 走环境变量 + 配置文件；界面常显本会话 token 累计用量，用户自行决定何时终止（Q7，不做熔断）。
+- [x] **M0-6 测试**：wiremock 回放 SSE 分片（半包/乱序）；MockProvider 确定性断言。
+- [x] **M0-7 tracing 接入**（`RUST_LOG` 控制）。
+- [x] **M0-8 开源基线**（Q2）：LICENSE（MIT，已落文件）+ GitHub Actions CI（fmt / clippy / test，windows + ubuntu 矩阵）+ README 英文摘要段。
 
 **验收**：`jojo chat --provider mock` 离线可用；配真实 key 后终端流式输出；CI 绿；`cargo test` 全绿。
 
 ## M1 — ReAct 循环 + 工具 + 基础 TUI（单 Agent 可用）
 
-- [ ] **M1-1 Tool 体系**（jojo-kernel）：`Tool` trait（name / schema(schemars 派生) / permission / run）+ `ToolRegistry` 按角色过滤工具子集。
-- [ ] **M1-2 微观 ReAct 状态机**：enum 显式状态（Thinking→Acting→Observing→Done），tokio mpsc 事件驱动；状态转移表全量驱动测试。
-- [ ] **M1-3 审批网关（M1 版）**：危险操作弹窗（CLI y/n 先行，TUI 弹窗随后）+ glob 白名单自动放行 + 「永不放行」清单（rm 等）+ 全部决定写 audit log。**节点级卡点在 M2 落地（Q9）**。
-- [ ] **M1-4 jojo-tools**：read / write / patch / **shell（Git Bash + PowerShell 双实现、配置切换、默认 Git Bash，S3）** / search(ignore) / **web fetch（Q8）**；shell 输出按 UTF-8 读取、工具层转码；结果截断 + 超时。
-- [ ] **M1-5 jojo-tui 基础版**：会话流 + 工具调用卡片 + 审批弹窗（y/n/edit）；token 写 buffer、按帧节流渲染。
-- [ ] **M1-6 提示词模板**：handlebars 渲染 system prompt（.hbs 随工具集变化）。
-- [ ] **M1-7（可选，随时可插）AnthropicProvider**（Q6）。
+- [x] **M1-1 Tool 体系**（jojo-kernel）：`Tool` trait（name / schema(schemars 派生) / permission / run）+ `ToolRegistry` 按角色过滤工具子集。
+- [x] **M1-2 微观 ReAct 状态机**：enum 显式状态（Thinking→Acting→Observing→Done），tokio broadcast 事件驱动；状态转移表全量驱动测试。
+- [x] **M1-3 审批网关（M1 版）**：危险操作弹窗（CLI y/n/e 先行，TUI 弹窗随后）+ glob 白名单自动放行 + 「永不放行」清单（rm 等，硬拦压过白名单）+ 全部决定写 audit log（JSONL）。**节点级卡点在 M2 落地（Q9）**。
+- [x] **M1-4 jojo-tools**：read / write / patch / **shell（Git Bash + PowerShell 双实现、配置切换、默认 Git Bash，S3）** / search(ignore) / **web fetch（Q8）**；shell 输出按 UTF-8 读取、工具层转码（UTF-16LE 探测）；结果截断 + 超时 kill。
+- [x] **M1-5 jojo-tui 基础版**：会话流 + 工具调用卡片 + 审批弹窗（y/n/edit，Edit 携带编辑后参数）；token 写 buffer、33ms 帧节流渲染；Esc 取消、Ctrl+C 退出。
+- [x] **M1-6 提示词模板**：handlebars 渲染 system prompt（默认模板内嵌，.hbs 可覆盖；strict 模式缺字段报错）。
+- [ ] **M1-7（可选，随时可插）AnthropicProvider**（Q6）——本轮未做；trait 已按多协议抽象，随时可插。
 
 **验收**：TUI 中对话式解题——读 workspace 文件、写文件、跑 shell、抓 URL；危险操作有拦截、有留痕。
 
@@ -85,5 +85,7 @@
 
 ## 当前状态
 
+- ✅ 2026-11-03 **M1 完成**（M1-7 可选未做）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。**161 个测试全绿**，fmt/clippy 干净。
+- ✅ 2026-11-03 **M0 完成**：T0/T1 通过；jojo-llm 类型层 + MockProvider + OpenAI 兼容流式 + 429/5xx 退避重试 + `jojo chat` REPL（mock 离线可演示）+ tracing + CI 基线。
 - ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）；遗留小项清零（MIT / 免费搜索链 / 多模态可用）。
-- ⏭️ 下一步：T0 装工具链 → T1 `cargo check` → M0-1。
+- ⏭️ 下一步：M2-1 ArtifactStore → M2-2 宏观 Phase 状态机 → M2-3/4 Workflow 定义与引擎（节点卡点 + goal 模式）→ M2-5 默认流水线。
