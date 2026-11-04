@@ -21,9 +21,7 @@ and a file-based artifact protocol), and the CLI/TUI are just the first frontend
 - **Master the homework** — after submitting, a built-in Feynman coach quizzes you on the
   concepts (professional terms kept intact), producing concept cards and a mastery report.
 
-Current status: **M1 complete** — everything from M0 (streaming chat REPL, deterministic
-`MockProvider` that works offline with no API key, OpenAI-compatible provider with a
-configurable `base_url`, SSE incremental parsing, 429/5xx retry, `tracing`) plus:
+Current status: **M2 complete — the kernel is alive** — everything from M0/M1 plus:
 
 - a `Tool` trait with `schemars`-derived JSON Schemas, permission tiers
   (ReadOnly/Write/Exec) and a `ToolRegistry` that mounts tool subsets per role;
@@ -33,10 +31,22 @@ configurable `base_url`, SSE incremental parsing, 429/5xx retry, `tracing`) plus
   audit log) and built-in tools: read / write / patch / shell (Git Bash + PowerShell,
   UTF-8/UTF-16 decoding) / search (gitignore-aware) / web fetch;
 - two frontends: `jojo chat --tools` (CLI approval) and `jojo tui` (ratatui: chat flow,
-  tool cards, approval dialog, frame-throttled streaming).
+  tool cards, approval dialog, frame-throttled streaming);
+- an `ArtifactStore` (`.jojo/assignments/<id>/` — state-as-files, versioned artifacts,
+  atomic writes, git-diffable), a macro `Phase` state machine (Draft→…→Archived with an
+  exhaustive transition table and BFS phase paths), a `WorkflowEngine` with node-level
+  approval checkpoints (Q9), a goal mode that auto-advances everything except the final
+  archive check, the built-in default pipeline (analyze → plan → gather → generate →
+  review(loop≤2) → archive) and pluggable `SearchProvider`s (keyless DuckDuckGo /
+  SearxNG / Wikipedia with automatic failover);
+- CLI: `jojo run <assignment.md> [--goal]`, `jojo resume <id>` (resume after Ctrl+C or
+  kill — state is files), `jojo artifacts ls|show|diff`;
+- a mastery module (`jojo-mastery`): concept extraction (professional terms kept
+  verbatim) → a Feynman coach that only points out errors and asks follow-ups
+  (structured mastery judgment; follow-up cap configurable, default 5, 0 = unlimited)
+  → concept cards → a mastery report — all artifacts land in the same store.
 
-See [PLAN.md](PLAN.md) for the roadmap (M2: workflow engine — the milestone where the
-"kernel" comes alive).
+See [PLAN.md](PLAN.md) for the roadmap (M4: computer-use + hands-on teaching).
 
 ## 结构
 
@@ -60,6 +70,15 @@ cargo run -- chat                       # 纯对话 REPL（mock 后端：离线�
 cargo run -- chat --provider openai     # 纯对话 REPL（OpenAI 兼容端点，需要 key）
 cargo run -- chat --tools               # ReAct agent：内置工具 + CLI 审批（y/n/e）
 cargo run -- tui                        # ratatui 前端（会话流/工具卡片/审批弹窗）
+
+# M2：作业流水线
+cargo run -- run assignment.md          # 默认流水线（卡点人工确认，y/N）
+cargo run -- run assignment.md --goal   # goal 模式：自动推进，仅归档终检
+cargo run -- resume <id>                # 断点恢复（Ctrl+C / kill 后状态无损）
+cargo run -- artifacts ls [id]          # 工件浏览（show/diff 同族）
+
+# M3：掌握作业
+cargo run -- mastery start <id>         # 费曼会话（你讲，它只挑错和追问）
 ```
 
 agent 模式工具集：read / write / patch / shell / search / web_fetch。
@@ -76,13 +95,18 @@ TUI 里按 `y`/`n`/`e`。审批决定全部写 `.jojo/audit.log`（JSONL）。
 | `JOJO_PROVIDER` / `provider` | `mock`（默认）或 `openai` |
 | `JOJO_SYSTEM` / `system` | system prompt |
 | `JOJO_SHELL_BACKEND` / `shell_backend` | shell 工具后端：`git-bash`（默认）或 `powershell` |
+| `JOJO_WORKFLOW` / `workflow` | 自定义 workflow YAML 路径（缺省内置默认流水线） |
+| `JOJO_DISCLAIMER` / `disclaimer` | 生成声明开关（Q5，默认关） |
+| `JOJO_MASTERY_MAX_FOLLOWUPS` / `mastery.max_followups` | 费曼追问上限（S4：默认 5，0 = 不限） |
 
 REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常显本会话 token 累计用量。
 日志走 `RUST_LOG`（默认 `info`，`RUST_LOG=debug` 看请求细节）。
 
 ## 状态
 
-- 2026-11-03：**M1 完成**（M1-7 可选未做）——Tool 体系 + ReAct 状态机 + 审批网关 + 六件套工具 + handlebars 提示词 + TUI；CLI `chat --tools` / `tui` 两个前端。161 个测试全绿，`cargo fmt` / `clippy -D warnings` 通过。
+- 2026-11-03：**M2 完成（内核成立 ★）**——ArtifactStore + Phase 状态机 + WorkflowEngine（节点卡点/goal 模式）+ 默认流水线 + SearchProvider + CLI run/resume/artifacts + 发布 workflow；185 测试全绿。
+- 2026-11-04：**M3 完成（M3-6 可选未做）**——概念抽取 + 费曼教练（结构化判定/追问上限可配）+ 概念卡 + 掌握度报告 + `jojo mastery start`；208 测试全绿。
+- 2026-11-03：**M1 完成**（M1-7 可选未做）——Tool 体系 + ReAct 状态机 + 审批网关 + 六件套工具 + handlebars 提示词 + TUI；CLI `chat --tools` / `tui` 两个前端。
 - 2026-11-03：**M0 完成**（类型层 + MockProvider + OpenAI 兼容流式 + 重试 + chat REPL + 单测/集成测试 + CI 基线）。
 - 2026-11-01：workspace 骨架初始化完成（零第三方依赖），待安装 Rust 工具链后 `cargo check` 验证。
 - 需求问卷 14 题已回答并落定（见 docs/decisions.md）：理工科作业为主，新增 computer-use 工具与「手把手教学」模式（M4），审批采用节点卡点 + goal 模式。

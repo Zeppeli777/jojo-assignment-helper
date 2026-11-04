@@ -37,25 +37,25 @@
 
 ## M2 — 内核成立：WorkflowEngine + ArtifactStore + 默认流水线 ★
 
-- [ ] **M2-1 ArtifactStore**：`.jojo/assignments/<id>/` 目录协议（`assignment.json` / `artifacts/NN-name.md` / `audit.log`），版本化命名，纯文件无锁、重启无损；`.jojo/` 进 git、可 diff（S2）。
-- [ ] **M2-2 宏观 Phase 状态机**：Draft→Analyzing→Planning→Gathering→Generating→Reviewing→Revising→AwaitingApproval→Archived，enum+match 编译期拒绝非法转移；任意状态可暂停/恢复/人工接管。
-- [ ] **M2-3 Workflow 定义解析**：YAML → 节点（role / tools / inputs / outputs / loop_to / max_revisions / **checkpoint**）。注：serde_yaml 已停止维护，届时在 serde_yml / serde_norway / TOML 之间定夺。
-- [ ] **M2-4 WorkflowEngine + 节点卡点审批（Q9）**：YAML 标记 `checkpoint` 的节点即人工卡点，位置与数量由用户自由定义（默认流水线卡在 plan 后 / review 后 / 归档前）；**goal 模式**（`--goal`）：自动推进全部节点，仅保留归档终检；「永不放行」清单在任何模式下硬拦。
-- [ ] **M2-5 默认流水线**：analyze → plan → gather → generate → review(loop≤2) → archive(human)。gather = 本地资料投喂 + 本地搜索 + web fetch + **可插拔 `SearchProvider`（Q8 + 遗留②：内置免 key 源 DuckDuckGo / SearxNG / Wikipedia，keyed 源 Tavily/Serper 有 key 再接；`MultiSearchProvider` 失败自动切换、可选跨源合并）**。产出定位**直接可交**（Q5）：review 验收器含提交就绪检查（格式/完整性/引用），生成声明为配置项、默认关。
-- [ ] **M2-6 CLI**：`jojo run <file> [--goal]`、`jojo resume <id>`、`jojo artifacts ls/show/diff`；归档确认 = 工件清单 + 头部摘要 + diff 入口，y/N（S1）；不做预算熔断，随时 Ctrl+C、状态落盘可 resume（Q7）。
-- [ ] **M2-7 断点恢复测试**：进程 kill 后 `resume` 状态一致（状态即文件）。
-- [ ] **M2-8 发布**（Q2）：tag 触发 release workflow，产出 Windows/Linux 二进制。
+- [x] **M2-1 ArtifactStore**：`.jojo/assignments/<id>/` 目录协议（`assignment.json` / `artifacts/NN-name[.vN].ext` / `audit.log`），版本化命名，纯文件无锁、原子写（tmp+rename）、重启无损；`.jojo/` 进 git、可 diff（S2）；`init` 拒绝覆盖已存在作业。
+- [x] **M2-2 宏观 Phase 状态机**：Draft→Analyzing→Planning→Gathering→Generating→Reviewing→Revising→AwaitingApproval→Archived，enum+match 编译期拒绝非法转移（转移表全量测试）；`path_to` BFS 让自定义流水线可跳阶段；`paused`/`cursor` 落 assignment.json，任意状态可暂停/恢复/人工接管。
+- [x] **M2-3 Workflow 定义解析**：serde_yml（serde_yaml 的社区维护分支，API 兼容——选型落定）→ 节点（role / tools / inputs / outputs / loop_to / max_revisions / **checkpoint** / phase / output_ext / prompt）。
+- [x] **M2-4 WorkflowEngine + 节点卡点审批（Q9）**：YAML 标记 `checkpoint` 的节点完成后等人工确认（默认卡在 plan 后 / review 后 / 归档前）；**goal 模式**（`--goal`）自动推进全部节点，仅保留归档终检；「永不放行」清单在任何模式下硬拦；reviewer 的 `loop_to` = 修订循环体（打回才进、通过即跳过），`max_revisions` 用尽则退出循环；节点执行次数硬上限防自定义定义打乒乓。
+- [x] **M2-5 默认流水线**：analyze → plan → gather → generate → review(loop≤2) → revise → archive(human)，内嵌 YAML + handlebars 角色提示词。gather = 本地资料 + 本地搜索 + web fetch + **可插拔 `SearchProvider`**（免 key 源 DuckDuckGo / SearxNG / Wikipedia 已内置，`MultiSearchProvider` 失败自动切换 + 可选跨源合并；keyed 源 Tavily/Serper 有 key 再接）。产出定位**直接可交**（Q5）：reviewer 提示词含提交就绪检查（格式/完整性/引用）与 VERDICT 协议；生成声明为配置项（`disclaimer`，默认关）。
+- [x] **M2-6 CLI**：`jojo run <file> [--goal] [--workflow wf.yml]`、`jojo resume <id>`、`jojo artifacts ls/show/diff`；归档确认 = 工件清单 + 头部摘要 + diff 入口，y/N（S1）；不做预算熔断，随时 Ctrl+C、状态落盘可 resume（Q7）。
+- [x] **M2-7 断点恢复测试**：`kill_mid_run_then_resume_from_disk`——run 到一半 abort（模拟 kill -9），从磁盘重开 store 验证游标/阶段/工件自洽，再恢复续跑至归档。
+- [x] **M2-8 发布**（Q2）：tag 触发 release workflow（测试门禁 → release 构建 → tar.gz → softprops/action-gh-release），Windows/Linux 双平台二进制。
 
 **验收**：一条命令从 assignment.md 跑到**可直接提交**的 report；卡点人工确认；产物全部落盘、git 可 diff；进程被杀后 resume 无损。
 
 ## M3 — mastery 模块（概念掌握）
 
-- [ ] **M3-1 概念抽取**：从作业工件抽取概念清单（专业名词保留，不用通俗说法替换）。
-- [ ] **M3-2 费曼教练对话**：你讲、它只挑错和追问；「讲通」= LLM 结构化判定（要点覆盖清单 + 关键错误列表，S5）；追问上限用户可配、可关闭（S4：默认 5，`0 = 不限`），到顶强制出报告并标注未讲透概念；对话全程进 ArtifactStore。
-- [ ] **M3-3 概念卡**：md 卡片（定义 / 为什么重要 / 易错点 / 自测题）。
-- [ ] **M3-4 掌握度报告**：讲清了什么 / 卡在哪 / 下次复习什么。
-- [ ] **M3-5 CLI**：`jojo mastery start <assignment-id>`。
-- [ ] **M3-6 导出**：md 优先；docx 用 docx-rs、不行外调 pandoc，可选后置（Q4）。
+- [x] **M3-1 概念抽取**：从作业工件抽取概念清单（专业名词原样保留，不用通俗说法替换——提示词硬性要求 + 解析器去重/保连字符名字）。
+- [x] **M3-2 费曼教练对话**：你讲、它只挑错和追问；「讲通」= LLM 结构化判定（【点评】【要点覆盖】【追问】+ `JUDGMENT: MASTERED|GAPS` 协议，S5）；追问上限用户可配、可关闭（S4：默认 5，`0 = 不限`），到顶强制出报告并标注未讲透概念；对话全程进 ArtifactStore（每轮重写 transcript 工件，崩溃无损）。
+- [x] **M3-3 概念卡**：md 卡片（定义 / 为什么重要 / 易错点 / 自测题），每概念一张工件；「卡住」概念的卡片会把费曼缺口喂给生成提示词。
+- [x] **M3-4 掌握度报告**：讲清了什么 / 卡在哪 / 下次复习什么，落 `mastery-report` 工件。
+- [x] **M3-5 CLI**：`jojo mastery start <assignment-id> [--max-followups N] [--reextract]`；上限优先级 CLI > env > jojo.toml > 默认 5。
+- [ ] **M3-6 导出**：md 优先（已全程 md）；docx 用 docx-rs、不行外调 pandoc——**可选后置，本轮未做**（Q4：md 一等公民）。
 
 **验收**：一次完整费曼会话产出概念卡 + 掌握度报告，落进同一 ArtifactStore。
 
@@ -85,7 +85,9 @@
 
 ## 当前状态
 
-- ✅ 2026-11-03 **M1 完成**（M1-7 可选未做）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。**161 个测试全绿**，fmt/clippy 干净。
+- ✅ 2026-11-04 **M3 完成（M3-6 可选未做）**：概念抽取（专业名词保留）+ 费曼教练（S5 结构化判定 / S4 追问上限可配可关 / 全程落盘）+ 概念卡 + 掌握度报告 + `jojo mastery start` CLI；**208 个测试全绿**。
+- ✅ 2026-11-03 **M2 完成（内核成立 ★）**：ArtifactStore（纯文件工件协议、状态即文件）+ 宏观 Phase 状态机（BFS path_to 支持跳阶段）+ WorkflowEngine（节点卡点 Q9 + goal 模式 + review 循环）+ 默认流水线七节点 + SearchProvider 三免 key 源 + CLI run/resume/artifacts（断点恢复、kill 后续跑）+ tag 发布 workflow。**185 个测试全绿**，fmt/clippy 干净。
+- ✅ 2026-11-03 **M1 完成**（M1-7 可选未做）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。
 - ✅ 2026-11-03 **M0 完成**：T0/T1 通过；jojo-llm 类型层 + MockProvider + OpenAI 兼容流式 + 429/5xx 退避重试 + `jojo chat` REPL（mock 离线可演示）+ tracing + CI 基线。
 - ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）；遗留小项清零（MIT / 免费搜索链 / 多模态可用）。
-- ⏭️ 下一步：M2-1 ArtifactStore → M2-2 宏观 Phase 状态机 → M2-3/4 Workflow 定义与引擎（节点卡点 + goal 模式）→ M2-5 默认流水线。
+- ⏭️ 下一步：M4 实验与 GUI（computer-use 工具集 + 视觉回路 + `jojo teach` 手把手教学）；可选补齐 M1-7 AnthropicProvider / M3-6 docx 导出。

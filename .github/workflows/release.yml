@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags: ["m*", "v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-action@stable
+
+      - name: 测试门禁
+        run: cargo test --workspace
+
+      - name: Release 构建
+        run: cargo build --release
+
+      - name: 打包（tar.gz，两平台通用）
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/jojo.exe dist/jojo
+          else
+            cp target/release/jojo dist/jojo
+          fi
+          tar -czf "dist/jojo-${{ github.ref_name }}-$RUNNER_OS-x64.tar.gz" -C dist jojo
+
+      - name: 发布
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tar.gz
+          generate_release_notes: true

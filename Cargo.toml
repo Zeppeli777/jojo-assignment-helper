@@ -19,7 +19,7 @@ jojo-kernel = { workspace = true }
 jojo-llm = { workspace = true }
 jojo-tools = { workspace = true }
 jojo-workflow = { path = "crates/jojo-workflow" }
-jojo-mastery = { path = "crates/jojo-mastery" }
+jojo-mastery = { workspace = true }
 jojo-tui = { workspace = true }
 jojo-server = { path = "crates/jojo-server" }
 anyhow = { workspace = true }
@@ -62,3 +62,5 @@ jojo-llm = { path = "crates/jojo-llm" }
 jojo-kernel = { path = "crates/jojo-kernel" }
 jojo-tools = { path = "crates/jojo-tools" }
 jojo-tui = { path = "crates/jojo-tui" }
+jojo-workflow = { path = "crates/jojo-workflow" }
+jojo-mastery = { path = "crates/jojo-mastery" }

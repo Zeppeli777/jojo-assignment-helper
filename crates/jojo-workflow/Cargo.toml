@@ -3,3 +3,20 @@ name = "jojo-workflow"
 version.workspace = true
 edition.workspace = true
 description = "作业流水线：节点=角色 agent（prompt+工具子集+验收器），默认流水线 + YAML 自定义"
+
+[dependencies]
+async-trait = { workspace = true }
+handlebars = { workspace = true }
+jojo-kernel = { workspace = true }
+jojo-llm = { workspace = true }
+jojo-tools = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yml = "0.0.13"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -98,7 +98,8 @@ fn strip_block(html: &str, tag: &str) -> String {
     current
 }
 
-fn decode_entities(text: &str) -> String {
+/// 基础 HTML 实体解码（搜索源解析也用）。
+pub fn decode_entities(text: &str) -> String {
     text.replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")

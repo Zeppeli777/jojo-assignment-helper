@@ -8,11 +8,16 @@
 //! - [`approval`]：审批网关（glob 白名单 + 永不放行清单 + Approver + JSONL audit log）
 //! - [`prompt`]：handlebars system prompt 模板（随工具集变化）
 //!
+//! - [`artifact`]：`ArtifactStore`（`.jojo/assignments/<id>/` 纯文件工件协议，
+//!   状态即文件、原子写、版本化工件名）
+//! - [`phase`]：宏观 Phase 状态机（Draft→…→Archived，显式转移表）
+//!
 //! 规划中（后续里程碑）：
-//! - 宏观 Workflow 状态机（Draft→…→Archived）与 `WorkflowEngine`（M2）
-//! - `ArtifactStore`：`.jojo/assignments/<id>/` 纯文件工件协议（M2）
+//! - `WorkflowEngine` 与默认作业流水线（jojo-workflow，M2）
 
 pub mod approval;
+pub mod artifact;
+pub mod phase;
 pub mod prompt;
 pub mod react;
 pub mod registry;
@@ -22,6 +27,11 @@ pub use approval::{
     ApprovalGateway, ApprovalRequest, Approver, AuditEntry, AuditLog, AutoApprove, AutoDeny,
     Decision, default_never_allow,
 };
+pub use artifact::{
+    ASSIGNMENTS_DIR, ArtifactError, ArtifactRef, ArtifactStore, AssignmentMeta,
+    parse_artifact_file_name,
+};
+pub use phase::{IllegalPhaseTransition, Phase, PhaseEvent};
 pub use prompt::{
     DEFAULT_REACT_TEMPLATE, PromptError, PromptRenderer, REACT_TEMPLATE_NAME, ReactPromptData,
     ToolBrief, build_react_system_prompt,

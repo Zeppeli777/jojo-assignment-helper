@@ -8,6 +8,7 @@ use jojo_kernel::react::{ReActAgent, ReActConfig};
 use jojo_kernel::tool::Ctx;
 use jojo_llm::{MockProvider, MockReply, ToolCall};
 use jojo_tools::{ShellBackend, default_registry};
+use std::sync::Arc;
 
 fn call(id: &str, name: &str, args: &str) -> ToolCall {
     ToolCall {
@@ -22,7 +23,7 @@ async fn agent_reads_real_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("note.txt"), "作业要求：证明勾股定理").unwrap();
 
-    let provider = Box::new(MockProvider::with_script(
+    let provider = Arc::new(MockProvider::with_script(
         "mock",
         vec![
             MockReply::Calls {
@@ -55,7 +56,7 @@ async fn agent_runs_real_shell() {
     }
     let dir = tempfile::tempdir().unwrap();
 
-    let provider = Box::new(MockProvider::with_script(
+    let provider = Arc::new(MockProvider::with_script(
         "mock",
         vec![
             MockReply::Calls {
@@ -84,7 +85,7 @@ async fn agent_write_is_blocked_by_deny() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out.md");
 
-    let provider = Box::new(MockProvider::with_script(
+    let provider = Arc::new(MockProvider::with_script(
         "mock",
         vec![
             MockReply::Calls {
@@ -110,7 +111,7 @@ async fn agent_write_succeeds_after_approve() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out.md");
 
-    let provider = Box::new(MockProvider::with_script(
+    let provider = Arc::new(MockProvider::with_script(
         "mock",
         vec![
             MockReply::Calls {

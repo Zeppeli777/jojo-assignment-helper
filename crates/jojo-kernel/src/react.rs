@@ -9,6 +9,7 @@
 //!
 //! 工具调用在本版按序执行（并行分发留到 M2 workflow 引擎）。
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use futures::StreamExt;
@@ -233,7 +234,7 @@ impl ReActConfig {
 
 /// ReAct Agent：provider + 工具 + 审批网关的编排者。
 pub struct ReActAgent {
-    provider: Box<dyn Provider>,
+    provider: Arc<dyn Provider>,
     tools: ToolRegistry,
     approval: Option<ApprovalGateway>,
     ctx: Ctx,
@@ -254,7 +255,7 @@ impl std::fmt::Debug for ReActAgent {
 
 /// [`ReActAgent`] 构建器。
 pub struct ReActAgentBuilder {
-    provider: Box<dyn Provider>,
+    provider: Arc<dyn Provider>,
     tools: ToolRegistry,
     approval: Option<ApprovalGateway>,
     ctx: Ctx,
@@ -263,7 +264,7 @@ pub struct ReActAgentBuilder {
 }
 
 impl ReActAgent {
-    pub fn builder(provider: Box<dyn Provider>, config: ReActConfig) -> ReActAgentBuilder {
+    pub fn builder(provider: Arc<dyn Provider>, config: ReActConfig) -> ReActAgentBuilder {
         ReActAgentBuilder {
             provider,
             tools: ToolRegistry::new(),
@@ -620,7 +621,7 @@ mod tests {
     }
 
     fn scripted_agent(script: Vec<MockReply>, tools: ToolRegistry) -> ReActAgent {
-        let provider = Box::new(MockProvider::with_script("mock", script));
+        let provider = Arc::new(MockProvider::with_script("mock", script));
         ReActAgent::builder(provider, ReActConfig::new("mock-model").max_steps(6))
             .tools(tools)
             .ctx(Ctx::new("/ws"))
@@ -743,7 +744,7 @@ mod tests {
         let mut tools = ToolRegistry::new();
         tools.add_arc(tool.clone());
         let gateway = ApprovalGateway::builder(Box::new(AutoDeny)).build();
-        let provider = Box::new(MockProvider::with_script(
+        let provider = Arc::new(MockProvider::with_script(
             "mock",
             vec![
                 MockReply::Calls {
@@ -774,7 +775,7 @@ mod tests {
         let mut tools = ToolRegistry::new();
         tools.add_arc(tool.clone());
         let gateway = ApprovalGateway::builder(Box::new(AutoApprove)).build();
-        let provider = Box::new(MockProvider::with_script(
+        let provider = Arc::new(MockProvider::with_script(
             "mock",
             vec![
                 MockReply::Calls {
@@ -804,7 +805,7 @@ mod tests {
         let mut tools = ToolRegistry::new();
         tools.add_arc(tool.clone());
         let gateway = ApprovalGateway::builder(Box::new(AutoApprove)).build();
-        let provider = Box::new(MockProvider::with_script(
+        let provider = Arc::new(MockProvider::with_script(
             "mock",
             vec![
                 MockReply::Calls {
@@ -856,7 +857,7 @@ mod tests {
         tools.add_arc(tool.clone());
         let bus = EventBus::new(64);
         let mut rx = bus.subscribe();
-        let provider = Box::new(MockProvider::with_script(
+        let provider = Arc::new(MockProvider::with_script(
             "mock",
             vec![
                 MockReply::Calls {
@@ -943,7 +944,7 @@ mod tests {
         let mut tools = ToolRegistry::new();
         tools.add_arc(tool.clone());
         let gateway = ApprovalGateway::builder(Box::new(EditingApprover)).build();
-        let provider = Box::new(MockProvider::with_script(
+        let provider = Arc::new(MockProvider::with_script(
             "mock",
             vec![
                 MockReply::Calls {
@@ -978,7 +979,7 @@ mod tests {
         let mut tools = ToolRegistry::new();
         tools.add_arc(tool.clone());
         let gateway = ApprovalGateway::builder(Box::new(ApproverArc(approver.clone()))).build();
-        let provider = Box::new(MockProvider::with_script(
+        let provider = Arc::new(MockProvider::with_script(
             "mock",
             vec![
                 MockReply::Calls {

@@ -12,22 +12,30 @@
 mod patch;
 mod read;
 mod search;
+mod search_provider;
 mod shell;
 mod util;
 mod web_fetch;
+mod web_search;
 mod write;
 
 pub use patch::PatchTool;
 pub use read::ReadTool;
 pub use search::SearchTool;
+pub use search_provider::{
+    DuckDuckGoProvider, MultiSearchProvider, SearchError, SearchProvider, SearchResult,
+    SearxNGProvider, WikipediaProvider, parse_ddg_html,
+};
 pub use shell::{ShellBackend, ShellTool};
 pub use util::{decode_shell_output, html_to_text, truncate_with_marker};
 pub use web_fetch::WebFetchTool;
+pub use web_search::WebSearchTool;
 pub use write::WriteTool;
 
 use jojo_kernel::ToolRegistry;
 
 /// 注册全部内置工具（shell 后端可配置，默认 Git Bash）。
+/// `web_search` 默认挂免 key 搜索链（DuckDuckGo → Wikipedia，MultiSearchProvider）。
 pub fn default_registry(shell_backend: ShellBackend) -> ToolRegistry {
     let mut r = ToolRegistry::new();
     r.add(ReadTool::new())
@@ -35,6 +43,9 @@ pub fn default_registry(shell_backend: ShellBackend) -> ToolRegistry {
         .add(PatchTool::new())
         .add(ShellTool::new(shell_backend))
         .add(SearchTool::new())
-        .add(WebFetchTool::new());
+        .add(WebFetchTool::new())
+        .add(WebSearchTool::new(std::sync::Arc::new(
+            MultiSearchProvider::keyless(),
+        )));
     r
 }

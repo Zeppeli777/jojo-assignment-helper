@@ -10,7 +10,7 @@
 //! separator = false`），大小写不敏感——黑名单宁可多拦。
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use glob::{MatchOptions, Pattern};
@@ -199,8 +199,8 @@ pub fn default_never_allow() -> Vec<&'static str> {
     ]
 }
 
-/// 审批网关。
-pub struct ApprovalGateway {
+/// 网关内部状态（多节点引擎跨节点共享：session 记忆与 audit 是同一条链）。
+struct GatewayInner {
     whitelist: Vec<Pattern>,
     never_allow: Vec<Pattern>,
     approver: Box<dyn Approver>,
@@ -211,11 +211,17 @@ pub struct ApprovalGateway {
     events: Option<tokio::sync::broadcast::Sender<crate::react::AgentEvent>>,
 }
 
+/// 审批网关（Clone 廉价：内部 Arc，跨 workflow 节点共享同一份状态）。
+#[derive(Clone)]
+pub struct ApprovalGateway {
+    inner: Arc<GatewayInner>,
+}
+
 impl std::fmt::Debug for ApprovalGateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApprovalGateway")
-            .field("whitelist", &self.whitelist.len())
-            .field("never_allow", &self.never_allow.len())
+            .field("whitelist", &self.inner.whitelist.len())
+            .field("never_allow", &self.inner.never_allow.len())
             .finish_non_exhaustive()
     }
 }
@@ -244,7 +250,7 @@ impl ApprovalGateway {
     }
 
     pub fn audit(&self) -> &AuditLog {
-        &self.audit
+        &self.inner.audit
     }
 
     /// 核心判定。返回决定并写审计；不 panic。
@@ -265,13 +271,13 @@ impl ApprovalGateway {
         };
 
         // 1. 永不放行：硬拦
-        if matches_any(&self.never_allow, target) {
+        if matches_any(&self.inner.never_allow, target) {
             self.decide(&request, &Decision::Deny, "never_list");
             return Decision::Deny;
         }
         // 2. 本会话已放行的同类目标
         {
-            let session = self.session_allowed.lock().expect("session 锁中毒");
+            let session = self.inner.session_allowed.lock().expect("session 锁中毒");
             if matches_any(&session, target) {
                 drop(session);
                 self.decide(&request, &Decision::Approve, "session");
@@ -279,12 +285,12 @@ impl ApprovalGateway {
             }
         }
         // 3. 白名单自动放行
-        if matches_any(&self.whitelist, target) {
+        if matches_any(&self.inner.whitelist, target) {
             self.decide(&request, &Decision::Approve, "whitelist");
             return Decision::Approve;
         }
         // 4. 人工审批
-        let decision = self.approver.request(&request).await;
+        let decision = self.inner.approver.request(&request).await;
         self.decide(&request, &decision, "user");
         decision
     }
@@ -299,7 +305,7 @@ impl ApprovalGateway {
             %source,
             "审批决定"
         );
-        self.audit.record(AuditEntry {
+        self.inner.audit.record(AuditEntry {
             ts_ms: now_ms(),
             tool: request.tool.clone(),
             target: request.target.clone(),
@@ -307,7 +313,7 @@ impl ApprovalGateway {
             decision: decision.clone(),
             source: source.clone(),
         });
-        if let Some(tx) = &self.events {
+        if let Some(tx) = &self.inner.events {
             let _ = tx.send(crate::react::AgentEvent::Approval {
                 request: request.clone(),
                 decision: decision.clone(),
@@ -349,12 +355,14 @@ impl ApprovalGatewayBuilder {
 
     pub fn build(self) -> ApprovalGateway {
         ApprovalGateway {
-            whitelist: self.whitelist,
-            never_allow: self.never_allow,
-            approver: self.approver,
-            audit: self.audit,
-            session_allowed: Mutex::new(Vec::new()),
-            events: self.events,
+            inner: Arc::new(GatewayInner {
+                whitelist: self.whitelist,
+                never_allow: self.never_allow,
+                approver: self.approver,
+                audit: self.audit,
+                session_allowed: Mutex::new(Vec::new()),
+                events: self.events,
+            }),
         }
     }
 }

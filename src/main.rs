@@ -7,8 +7,11 @@
 //!   `jojo tui` —— ratatui 前端（会话流 / 工具卡片 / 审批弹窗 y/n/edit）。
 
 mod config;
+mod mastery_cli;
+mod workflow_cli;
 
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -24,6 +27,8 @@ use jojo_tools::default_registry;
 use tracing::info;
 
 use crate::config::Config;
+use crate::mastery_cli::mastery_start;
+use crate::workflow_cli::{artifacts_cmd, resume_workflow, run_workflow};
 
 #[derive(Parser)]
 #[command(
@@ -80,6 +85,103 @@ enum Command {
         #[arg(long)]
         shell_backend: Option<String>,
     },
+
+    /// 跑作业流水线（默认 analyze→plan→gather→generate→review→archive）
+    Run {
+        /// assignment.md 路径（`-` 读 stdin）
+        assignment: String,
+        /// 作业 id（缺省取文件名去扩展名）
+        #[arg(long)]
+        id: Option<String>,
+        /// 作业标题（缺省取首行或文件名）
+        #[arg(long)]
+        title: Option<String>,
+        /// 自定义 workflow YAML（缺省用内置默认流水线）
+        #[arg(long)]
+        workflow: Option<String>,
+        /// goal 模式：自动推进全部节点，仅保留归档终检（Q9）
+        #[arg(long)]
+        goal: bool,
+        /// LLM 后端：mock | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+        /// OpenAI 兼容 base_url
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+
+    /// 恢复暂停的作业（状态在 .jojo/assignments/<id>/，断点即文件）
+    Resume {
+        id: String,
+        /// goal 模式（Q9）
+        #[arg(long)]
+        goal: bool,
+        /// LLM 后端：mock | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+        /// OpenAI 兼容 base_url
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+
+    /// 工件浏览（.jojo/assignments/<id>/artifacts/）
+    Artifacts {
+        #[command(subcommand)]
+        cmd: ArtifactsCmd,
+    },
+
+    /// mastery：掌握作业（概念抽取 → 费曼教练 → 概念卡 → 掌握度报告）
+    Mastery {
+        #[command(subcommand)]
+        cmd: MasteryCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum MasteryCmd {
+    /// 对已归档作业开一场费曼会话
+    Start {
+        id: String,
+        /// 每个概念的追问上限（S4：默认 5，0 = 不限）
+        #[arg(long)]
+        max_followups: Option<usize>,
+        /// 强制重新抽取概念（忽略已存清单）
+        #[arg(long)]
+        reextract: bool,
+        /// LLM 后端：mock | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArtifactsCmd {
+    /// 列出全部作业，或某作业的工件
+    Ls {
+        /// 作业 id（缺省列出全部作业）
+        id: Option<String>,
+    },
+    /// 打印工件内容（最新版，或指定文件名）
+    Show {
+        id: String,
+        /// 工件逻辑名（analysis）或文件名（01-analysis.md）
+        artifact: String,
+    },
+    /// 对比工件的相邻版本
+    Diff {
+        id: String,
+        /// 工件逻辑名（analysis）
+        name: String,
+    },
 }
 
 #[tokio::main]
@@ -100,15 +202,7 @@ async fn main() -> Result<()> {
         } => {
             let mut cfg = Config::load();
             // CLI 参数 > 环境变量 > 配置文件
-            if let Some(p) = provider {
-                cfg.provider = Some(p);
-            }
-            if let Some(m) = model {
-                cfg.model = Some(m);
-            }
-            if let Some(u) = base_url {
-                cfg.base_url = Some(u);
-            }
+            apply_provider_overrides(&mut cfg, provider, model, base_url);
             if let Some(s) = system {
                 cfg.system = Some(s);
             }
@@ -129,15 +223,7 @@ async fn main() -> Result<()> {
             shell_backend,
         } => {
             let mut cfg = Config::load();
-            if let Some(p) = provider {
-                cfg.provider = Some(p);
-            }
-            if let Some(m) = model {
-                cfg.model = Some(m);
-            }
-            if let Some(u) = base_url {
-                cfg.base_url = Some(u);
-            }
+            apply_provider_overrides(&mut cfg, provider, model, base_url);
             if let Some(s) = system {
                 cfg.system = Some(s);
             }
@@ -146,6 +232,71 @@ async fn main() -> Result<()> {
             }
             run_tui(&cfg).await
         }
+        Command::Run {
+            assignment,
+            id,
+            title,
+            workflow,
+            goal,
+            provider,
+            model,
+            base_url,
+        } => {
+            let mut cfg = Config::load();
+            if let Some(w) = workflow {
+                cfg.workflow = Some(w);
+            }
+            apply_provider_overrides(&mut cfg, provider, model, base_url);
+            run_workflow(&cfg, &assignment, id, title, goal).await
+        }
+        Command::Resume {
+            id,
+            goal,
+            provider,
+            model,
+            base_url,
+        } => {
+            let mut cfg = Config::load();
+            apply_provider_overrides(&mut cfg, provider, model, base_url);
+            resume_workflow(&cfg, &id, goal).await
+        }
+        Command::Artifacts { cmd } => {
+            let cfg = Config::load();
+            artifacts_cmd(&cfg, cmd).await
+        }
+        Command::Mastery { cmd } => {
+            let mut cfg = Config::load();
+            match cmd {
+                MasteryCmd::Start {
+                    id,
+                    max_followups,
+                    reextract,
+                    provider,
+                    model,
+                } => {
+                    apply_provider_overrides(&mut cfg, provider, model, None);
+                    mastery_start(&cfg, &id, max_followups, reextract).await
+                }
+            }
+        }
+    }
+}
+
+/// CLI 的 provider 三件套覆盖（chat/tui/run/resume 共用）。
+fn apply_provider_overrides(
+    cfg: &mut Config,
+    provider: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+) {
+    if let Some(p) = provider {
+        cfg.provider = Some(p);
+    }
+    if let Some(m) = model {
+        cfg.model = Some(m);
+    }
+    if let Some(u) = base_url {
+        cfg.base_url = Some(u);
     }
 }
 
@@ -161,12 +312,12 @@ fn init_tracing() {
 
 // ---------------------------------------------------------------- provider 装配
 
-fn build_provider(cfg: &Config, mock_chunk_delay_ms: u64) -> Result<Box<dyn Provider>> {
+fn build_provider(cfg: &Config, mock_chunk_delay_ms: u64) -> Result<Arc<dyn Provider>> {
     match cfg.provider_name() {
         "mock" => {
             let mock =
                 MockProvider::new("mock").chunk_delay(Duration::from_millis(mock_chunk_delay_ms));
-            Ok(Box::new(mock))
+            Ok(Arc::new(mock))
         }
         "openai" => {
             let api_key = cfg.api_key.clone().ok_or_else(|| {
@@ -176,7 +327,7 @@ fn build_provider(cfg: &Config, mock_chunk_delay_ms: u64) -> Result<Box<dyn Prov
                 .base_url(cfg.base_url_or_default())
                 .default_model(cfg.model_or_default())
                 .build()?;
-            Ok(Box::new(provider))
+            Ok(Arc::new(provider))
         }
         other => bail!("未知 provider：{other:?}（可选：mock | openai）"),
     }

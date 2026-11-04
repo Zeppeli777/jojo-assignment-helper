@@ -2,4 +2,19 @@
 name = "jojo-mastery"
 version.workspace = true
 edition.workspace = true
-description = "费曼教练、概念卡、掌握度报告"
+description = "「掌握作业」模块：概念抽取、费曼教练对话、概念卡、掌握度报告"
+
+[dependencies]
+async-trait = { workspace = true }
+handlebars = { workspace = true }
+jojo-kernel = { workspace = true }
+jojo-llm = { workspace = true }
+jojo-tools = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
