@@ -1,0 +1,23 @@
+[package]
+name = "jojo-gui"
+version.workspace = true
+edition.workspace = true
+description = "jojo 桌面 GUI（egui/eframe）：与 CLI/TUI 共用 jojo-app 内核"
+
+[[bin]]
+name = "jojo-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui = "0.37"
+egui_extras = { version = "0.37", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+jojo-app = { workspace = true }
+jojo-kernel = { workspace = true }
+jojo-llm = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -75,6 +75,22 @@
 - [ ] **M5-2** 移植 final-project 的 React dashboard。
 - [ ] **M5-3**（工件量大了再上）rusqlite 索引。
 
+## M6 — GUI 桌面端（egui，2026-11-04 新增）
+
+> 目标：内核只留一份，前端可插拔——CLI / TUI / GUI 都是薄壳。参考 Codex 的分层思路，
+> 但本轮走**进程内**（IPC 留到 M5 的 REST/WS）。
+
+- [x] **G0 前端共享层 `jojo-app`**：`Config`（迁出 src/config.rs）、`build_provider`、
+  `ChannelApprover`（审批通道，TUI/GUI 共用）、`Host`（chat agent / workflow 引擎 /
+  教学会话 / 费曼会话的统一装配）。CLI 与 TUI 已改为调用它，装配逻辑不再重复。
+- [x] **G1 GUI 骨架（egui/eframe 0.37）**：`jojo-gui` crate；后台 tokio runtime +
+  命令/事件通道 + 帧驱动；会话面板（流式 token、工具卡片）、审批弹窗（批准/拒绝/
+  编辑参数）、作业列表、设置面板、CJK 字体加载；`JOJO_GUI_SHOT` 自截图钩子做视觉验收。
+- [ ] **G2 教学面板**：步骤列表 + 标注截图大图 + 轨迹图 + 「我做好了」+ 进度（GUI 最大价值点）。
+- [ ] **G3 作业面板**：作业详情、节点进度、工件浏览（md 渲染 / diff）、run/resume + 卡点确认。
+- [ ] **G4 mastery 面板**：教练对话、概念卡、掌握度报告。
+- [ ] **G5（可选）**：Host 事件序列化走 WebSocket，供 M5 的 web dashboard 复用。
+
 ## 横切约定
 
 - **工具优先（Q1）**：能用成熟库就不手写；手写仅限本身就是产品差异化的业务逻辑（状态机协议、审批卡点、工件协议、验收器）。
@@ -91,4 +107,5 @@
 - ✅ 2026-11-03 **M1 完成**（M1-7 可选未做）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。
 - ✅ 2026-11-03 **M0 完成**：T0/T1 通过；jojo-llm 类型层 + MockProvider + OpenAI 兼容流式 + 429/5xx 退避重试 + `jojo chat` REPL（mock 离线可演示）+ tracing + CI 基线。
 - ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）；遗留小项清零（MIT / 免费搜索链 / 多模态可用）。
-- ⏭️ 下一步：M5（可选）REST + Dashboard（axum，对齐 final-project API 语义，移植 React dashboard；工件量大了再上 rusqlite 索引）；可选补齐 M1-7 AnthropicProvider / M3-6 docx 导出。
+- ✅ 2026-11-04 **M6-G0/G1 完成**：抽出 `jojo-app` 共享前端层（CLI/TUI 已接入），新增 `jojo-gui` 桌面端骨架（egui 0.37：会话流 + 工具卡片 + 审批弹窗 + 作业列表 + CJK 字体 + 自截图验收钩子）。
+- ⏭️ 下一步：M6-G2 教学面板（截图墙/轨迹/进度）→ G3 作业面板 → G4 mastery；或 M5（可选）REST + Dashboard（axum，对齐 final-project API 语义，移植 React dashboard；工件量大了再上 rusqlite 索引）；可选补齐 M1-7 AnthropicProvider / M3-6 docx 导出。

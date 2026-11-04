@@ -22,6 +22,7 @@ jojo-workflow = { path = "crates/jojo-workflow" }
 jojo-mastery = { workspace = true }
 jojo-tui = { workspace = true }
 jojo-server = { path = "crates/jojo-server" }
+jojo-app = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
@@ -64,3 +65,4 @@ jojo-tools = { path = "crates/jojo-tools" }
 jojo-tui = { path = "crates/jojo-tui" }
 jojo-workflow = { path = "crates/jojo-workflow" }
 jojo-mastery = { path = "crates/jojo-mastery" }
+jojo-app = { path = "crates/jojo-app" }

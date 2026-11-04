@@ -12,17 +12,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use jojo_kernel::Ctx;
-use jojo_kernel::approval::{ApprovalGateway, AuditLog};
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_kernel::react::{AgentEvent, EventBus};
-use jojo_workflow::{
-    CheckpointApprover, EngineConfig, NodeDef, RunOutcome, WorkflowDefinition, WorkflowEngine,
-    default_definition,
-};
+use jojo_workflow::{CheckpointApprover, NodeDef, RunOutcome, WorkflowDefinition, WorkflowEngine};
 
-use crate::config::Config;
-use crate::{ArtifactsCmd, CliApprover, build_provider};
+use crate::{ArtifactsCmd, CliApprover};
+use jojo_app::{Config, EngineOptions, Host};
 
 /// 从文件名推导作业 id（去扩展名，非法字符换 `_`）。
 fn id_from_path(path: &str) -> String {
@@ -71,47 +66,26 @@ fn title_from(source: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// 装配引擎（run/resume 共用）。
+/// 装配引擎（run/resume 共用）——装配逻辑在 jojo-app::Host，与 TUI/GUI 共用。
 fn build_engine(
     cfg: &Config,
     store: ArtifactStore,
     goal: bool,
     definition: WorkflowDefinition,
 ) -> Result<WorkflowEngine> {
-    let provider = build_provider(cfg, 0)?;
-    let registry = jojo_tools::default_registry(cfg.shell_backend());
-    let workspace = std::env::current_dir().context("取当前目录失败")?;
-
-    let bus = EventBus::default();
-    let audit = AuditLog::file(store.audit_path()).context("打开 audit log 失败")?;
-    let gateway = ApprovalGateway::builder(Box::new(CliApprover))
-        .audit(audit)
-        .events(bus.sender())
-        .build();
-
-    let config = EngineConfig::new(cfg.model_or_default())
-        .max_steps(12)
-        .disclaimer(cfg.disclaimer());
-
-    let engine = WorkflowEngine::builder(definition, store, provider, config)
-        .registry(registry)
-        .approval(gateway)
-        .ctx(Ctx::new(&workspace))
-        .goal_mode(goal)
-        .checkpoint_approver(Arc::new(CliCheckpointApprover))
-        .bus(bus.clone())
-        .build();
+    let host = Host::from_cwd(cfg.clone())?;
+    let (engine, _bus) = host.workflow_engine(
+        store,
+        definition,
+        Box::new(CliApprover),
+        EngineOptions::new(Arc::new(CliCheckpointApprover)).goal(goal),
+    )?;
     Ok(engine)
 }
 
-/// 解析 workflow 定义：CLI/env/配置文件 > 内置默认流水线。
+/// 解析 workflow 定义（配置 > 内置默认流水线，逻辑在 Host）。
 fn load_definition(cfg: &Config) -> Result<WorkflowDefinition> {
-    match cfg.workflow_path() {
-        Some(path) => Ok(WorkflowDefinition::from_file(Path::new(path))
-            .map_err(|e| anyhow::anyhow!("解析 workflow 定义 {path} 失败: {e}"))?),
-        None => Ok(default_definition()
-            .map_err(|e| anyhow::anyhow!("内置默认流水线解析失败（开发期错误）: {e}"))?),
-    }
+    Host::new(cfg.clone(), std::env::current_dir()?).load_workflow()
 }
 
 /// CLI 卡点审批（S1：工件清单 + 头部摘要 + diff 入口，y/N）。

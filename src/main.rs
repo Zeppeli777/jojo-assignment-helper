@@ -6,16 +6,13 @@
 //! - M1：`jojo chat --tools` —— ReAct agent + 内置工具 + CLI 审批（y/n/e）；
 //!   `jojo tui` —— ratatui 前端（会话流 / 工具卡片 / 审批弹窗 y/n/edit）。
 
-mod config;
 mod mastery_cli;
 mod teach_cli;
 mod workflow_cli;
 
 use std::io::{BufRead, Write};
-use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use clap::{Parser, Subcommand};
 use futures::StreamExt;
@@ -23,14 +20,14 @@ use jojo_kernel::approval::{ApprovalGateway, ApprovalRequest, Approver, AuditLog
 use jojo_kernel::react::{AgentEvent, EventBus, ReActAgent, ReActConfig};
 use jojo_kernel::tool::Ctx;
 use jojo_kernel::{ToolRegistry, build_react_system_prompt};
-use jojo_llm::{ChatRequest, Message, MockProvider, OpenAiProvider, Provider, StreamEvent, Usage};
+use jojo_llm::{ChatRequest, Message, Provider, StreamEvent, Usage};
 use jojo_tools::default_registry;
 use tracing::info;
 
-use crate::config::Config;
 use crate::mastery_cli::mastery_start;
 use crate::teach_cli::{teach, teach_replay};
 use crate::workflow_cli::{artifacts_cmd, resume_workflow, run_workflow};
+use jojo_app::{Config, Host, build_provider};
 
 #[derive(Parser)]
 #[command(
@@ -369,27 +366,6 @@ fn init_tracing() {
 
 // ---------------------------------------------------------------- provider 装配
 
-fn build_provider(cfg: &Config, mock_chunk_delay_ms: u64) -> Result<Arc<dyn Provider>> {
-    match cfg.provider_name() {
-        "mock" => {
-            let mock =
-                MockProvider::new("mock").chunk_delay(Duration::from_millis(mock_chunk_delay_ms));
-            Ok(Arc::new(mock))
-        }
-        "openai" => {
-            let api_key = cfg.api_key.clone().ok_or_else(|| {
-                anyhow::anyhow!("openai 后端需要 API key：设置环境变量 JOJO_API_KEY，或在 jojo.toml 中配置 api_key")
-            })?;
-            let provider = OpenAiProvider::builder(api_key)
-                .base_url(cfg.base_url_or_default())
-                .default_model(cfg.model_or_default())
-                .build()?;
-            Ok(Arc::new(provider))
-        }
-        other => bail!("未知 provider：{other:?}（可选：mock | openai）"),
-    }
-}
-
 // ---------------------------------------------------------------- M0：纯对话 REPL
 
 async fn chat_repl(
@@ -684,16 +660,16 @@ async fn agent_repl(cfg: &Config, max_tokens: Option<u32>, temperature: Option<f
 // ---------------------------------------------------------------- M1：TUI
 
 async fn run_tui(cfg: &Config) -> Result<()> {
-    let provider = build_provider(cfg, 0)?;
-    let model = cfg.model_or_default();
+    let host = Host::from_cwd(cfg.clone())?;
+    let provider = host.provider()?;
+    let model = host.model();
+    let registry = host.tools();
+    let system_prompt = cfg
+        .system
+        .clone()
+        .unwrap_or_else(|| host.system_prompt_for_tools(&registry, 12));
+    let workspace = host.workspace().to_path_buf();
     let backend = cfg.shell_backend();
-
-    let registry = default_registry(backend);
-    let workspace = std::env::current_dir().context("取当前目录失败")?;
-    let system_prompt = cfg.system.clone().unwrap_or_else(|| {
-        build_react_system_prompt(&registry, &workspace.display().to_string(), 12)
-            .unwrap_or_default()
-    });
 
     std::fs::create_dir_all(".jojo").ok();
     let audit = AuditLog::file(".jojo/audit.log").context("打开 audit log 失败")?;

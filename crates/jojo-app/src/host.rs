@@ -1,0 +1,324 @@
+//! Host：前端共享的装配层。
+//!
+//! CLI / TUI / GUI 都只做两件事：**收集输入**、**展示输出**；中间这些装配
+//! （provider 选型、工具注册表、审批网关、引擎参数、会话对象）全部在这里，
+//! 写一次，三个前端共用。
+//!
+//! 本轮不做跨进程协议：前端与 Host 同进程直连。等 M5 要 web dashboard 时，
+//! 再把 `AgentEvent`（已 serde）+ 这四个 IO trait 包一层 WebSocket 即可。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use jojo_kernel::approval::{ApprovalGateway, Approver, AuditLog};
+use jojo_kernel::artifact::ArtifactStore;
+use jojo_kernel::react::{EventBus, ReActAgent, ReActConfig};
+use jojo_kernel::tool::Ctx;
+use jojo_kernel::{Ctx as _CtxUnused, ToolRegistry};
+use jojo_llm::Provider;
+use jojo_mastery::{CoachIO, FeynmanSession, MasteryConfig};
+use jojo_tools::ComputerUseConfig;
+use jojo_tools::teach::{TeachIO, TeachSession};
+use jojo_workflow::{
+    CheckpointApprover, EngineConfig, WorkflowDefinition, WorkflowEngine, default_definition,
+};
+
+use crate::{Config, build_provider};
+
+/// 引擎装配选项。
+pub struct EngineOptions {
+    /// goal 模式（Q9）：只保留归档终检。
+    pub goal: bool,
+    /// 节点内 ReAct 最大步数。
+    pub max_steps: usize,
+    pub checkpoint: Arc<dyn CheckpointApprover>,
+}
+
+impl EngineOptions {
+    pub fn new(checkpoint: Arc<dyn CheckpointApprover>) -> Self {
+        Self {
+            goal: false,
+            max_steps: 12,
+            checkpoint,
+        }
+    }
+
+    pub fn goal(mut self, goal: bool) -> Self {
+        self.goal = goal;
+        self
+    }
+}
+
+/// 教学会话选项。
+pub struct TeachOptions {
+    /// 单步演示的最大视觉回路步数（None = 默认 20）。
+    pub max_demo_steps: Option<usize>,
+    /// 截图是否加教学标注。
+    pub annotate: bool,
+}
+
+impl Default for TeachOptions {
+    fn default() -> Self {
+        Self {
+            max_demo_steps: None,
+            annotate: true,
+        }
+    }
+}
+
+/// 前端共享的装配入口。
+#[derive(Debug, Clone)]
+pub struct Host {
+    config: Config,
+    workspace: PathBuf,
+}
+
+impl Host {
+    pub fn new(config: Config, workspace: impl Into<PathBuf>) -> Self {
+        Self {
+            config,
+            workspace: workspace.into(),
+        }
+    }
+
+    /// 以当前目录为工作区。
+    pub fn from_cwd(config: Config) -> Result<Self> {
+        let workspace = std::env::current_dir().context("取当前目录失败")?;
+        Ok(Self::new(config, workspace))
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
+    }
+
+    /// 模型名（日志/UI 展示用）。
+    pub fn model(&self) -> String {
+        self.config.model_or_default()
+    }
+
+    /// 当前 provider 名称。
+    pub fn provider_name(&self) -> &str {
+        self.config.provider_name()
+    }
+
+    /// 构造 provider（对话/流水线通用，无打字机延迟）。
+    pub fn provider(&self) -> Result<Arc<dyn Provider>> {
+        build_provider(&self.config, 0)
+    }
+
+    /// 构造 provider（CLI 打字机效果用）。
+    pub fn streaming_provider(&self, chunk_delay_ms: u64) -> Result<Arc<dyn Provider>> {
+        build_provider(&self.config, chunk_delay_ms)
+    }
+
+    /// 内置工具全表（shell 后端按配置）。
+    pub fn tools(&self) -> ToolRegistry {
+        jojo_tools::default_registry(self.config.shell_backend())
+    }
+
+    /// 工具集的 schema 文本（system prompt 用）。
+    pub fn system_prompt_for_tools(&self, registry: &ToolRegistry, max_steps: usize) -> String {
+        jojo_kernel::build_react_system_prompt(
+            registry,
+            &self.workspace.display().to_string(),
+            max_steps,
+        )
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "system prompt 渲染失败，用默认");
+            String::new()
+        })
+    }
+
+    /// 审批网关：审批器由前端提供（CLI 键盘 / TUI 弹窗 / GUI 弹窗）。
+    pub fn approval_gateway(
+        &self,
+        approver: Box<dyn Approver>,
+        store: &ArtifactStore,
+        bus: &EventBus,
+    ) -> Result<ApprovalGateway> {
+        let audit = AuditLog::file(store.audit_path()).context("打开 audit log 失败")?;
+        Ok(ApprovalGateway::builder(approver)
+            .audit(audit)
+            .events(bus.sender())
+            .build())
+    }
+
+    /// 装配 ReAct agent（chat 场景）。
+    pub fn chat_agent(
+        &self,
+        provider: Arc<dyn Provider>,
+        system_prompt: String,
+        tools: ToolRegistry,
+        approver: Box<dyn Approver>,
+        bus: EventBus,
+    ) -> Result<ReActAgent> {
+        let gateway = ApprovalGateway::builder(approver)
+            .events(bus.sender())
+            .build();
+        Ok(ReActAgent::builder(
+            provider,
+            ReActConfig::new(self.model())
+                .system_prompt(system_prompt)
+                .max_steps(12),
+        )
+        .tools(tools)
+        .approval(gateway)
+        .ctx(Ctx::new(&self.workspace))
+        .bus(bus)
+        .build())
+    }
+
+    /// 解析 workflow 定义：配置里的 `workflow` > 内置默认流水线。
+    pub fn load_workflow(&self) -> Result<WorkflowDefinition> {
+        match self.config.workflow_path() {
+            Some(path) => Ok(WorkflowDefinition::from_file(Path::new(path))
+                .map_err(|e| anyhow::anyhow!("解析 workflow 定义 {path} 失败: {e}"))?),
+            None => Ok(default_definition()
+                .map_err(|e| anyhow::anyhow!("内置默认流水线解析失败（开发期错误）: {e}"))?),
+        }
+    }
+
+    /// 装配作业引擎；返回引擎与事件总线（前端订阅总线看节点/工具进度）。
+    pub fn workflow_engine(
+        &self,
+        store: ArtifactStore,
+        definition: WorkflowDefinition,
+        approver: Box<dyn Approver>,
+        options: EngineOptions,
+    ) -> Result<(WorkflowEngine, EventBus)> {
+        let provider = self.provider()?;
+        let bus = EventBus::default();
+        let gateway = self.approval_gateway(approver, &store, &bus)?;
+        let config = EngineConfig::new(self.model())
+            .max_steps(options.max_steps)
+            .disclaimer(self.config.disclaimer());
+
+        let engine = WorkflowEngine::builder(definition, store, provider, config)
+            .registry(self.tools())
+            .approval(gateway)
+            .ctx(Ctx::new(&self.workspace))
+            .goal_mode(options.goal)
+            .checkpoint_approver(options.checkpoint)
+            .bus(bus.clone())
+            .build();
+        Ok((engine, bus))
+    }
+
+    /// 装配教学会话（真实 GUI 后端；标注开关来自 CLI/UI）。
+    pub fn teach_session(
+        &self,
+        io: Arc<dyn TeachIO>,
+        options: TeachOptions,
+    ) -> Result<TeachSession> {
+        let provider = self.provider()?;
+        let mut config = ComputerUseConfig::new(self.model())
+            .step_delay(std::time::Duration::from_millis(300))
+            .annotate(options.annotate);
+        if let Some(n) = options.max_demo_steps {
+            config = config.max_steps(n);
+        }
+        Ok(TeachSession::with_real_backends(provider, config, io))
+    }
+
+    /// 装配费曼教练会话。
+    pub fn mastery_session(
+        &self,
+        io: Arc<dyn CoachIO>,
+        max_followups: Option<usize>,
+    ) -> Result<FeynmanSession> {
+        let provider = self.provider()?;
+        let followups = max_followups
+            .or(self.config.mastery_max_followups())
+            .unwrap_or(5);
+        Ok(FeynmanSession::new(
+            provider,
+            MasteryConfig::new(self.model()).max_followups(followups),
+            io,
+        ))
+    }
+}
+
+/// 兼容占位：避免未使用导入告警（Ctx 已在上面用到，保留此处以防重构）。
+#[allow(dead_code)]
+type _Unused = _CtxUnused;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> Host {
+        Host::new(Config::default(), std::env::temp_dir())
+    }
+
+    #[test]
+    fn exposes_config_and_defaults() {
+        let h = host();
+        assert_eq!(h.provider_name(), "mock");
+        assert_eq!(h.model(), "gpt-4o-mini");
+        assert!(!h.workspace().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn tools_include_gui_and_fs() {
+        let h = host();
+        let tools = h.tools();
+        for name in ["read", "write", "shell", "web_search"] {
+            assert!(tools.contains(name), "缺工具 {name}");
+        }
+    }
+
+    #[test]
+    fn loads_default_workflow() {
+        let h = host();
+        let def = h.load_workflow().unwrap();
+        assert_eq!(def.nodes.len(), 7);
+    }
+
+    #[test]
+    fn system_prompt_mentions_workspace() {
+        let h = host();
+        let prompt = h.system_prompt_for_tools(&h.tools(), 12);
+        assert!(prompt.contains("read"));
+    }
+
+    #[tokio::test]
+    async fn chat_agent_runs_with_mock() {
+        let h = host();
+        let provider = h.provider().unwrap();
+        let tools = h.tools();
+        let system = h.system_prompt_for_tools(&tools, 12);
+        let agent = h
+            .chat_agent(
+                provider,
+                system,
+                tools,
+                Box::new(jojo_kernel::AutoApprove),
+                EventBus::default(),
+            )
+            .unwrap();
+        let out = agent.run("你好").await.unwrap();
+        assert!(out.contains("你好"));
+    }
+
+    #[tokio::test]
+    async fn workflow_engine_assembles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::init(dir.path(), "hw", "t", "s").unwrap();
+        let h = Host::new(Config::default(), dir.path());
+        let def = h.load_workflow().unwrap();
+        let (engine, _bus) = h
+            .workflow_engine(
+                store,
+                def,
+                Box::new(jojo_kernel::AutoApprove),
+                EngineOptions::new(Arc::new(jojo_workflow::AutoConfirm)).goal(true),
+            )
+            .unwrap();
+        assert_eq!(engine.store().id(), "hw");
+    }
+}

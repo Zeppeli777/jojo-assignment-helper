@@ -1,0 +1,22 @@
+[package]
+name = "jojo-app"
+version.workspace = true
+edition.workspace = true
+description = "前端共享层：Config / Provider 装配 / 审批通道 / Host（CLI、TUI、GUI 共用）"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+jojo-kernel = { workspace = true }
+jojo-llm = { workspace = true }
+jojo-mastery = { workspace = true }
+jojo-tools = { workspace = true }
+jojo-workflow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

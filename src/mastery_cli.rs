@@ -13,13 +13,9 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_llm::Provider;
-use jojo_mastery::{
-    CoachIO, Concept, FeynmanSession, MasteryConfig, extract_concepts, generate_cards,
-    generate_report,
-};
+use jojo_mastery::{CoachIO, Concept, extract_concepts, generate_cards, generate_report};
 
-use crate::build_provider;
-use crate::config::Config;
+use jojo_app::{Config, Host};
 
 /// 概念清单工件逻辑名。
 const CONCEPTS_ARTIFACT: &str = "concepts";
@@ -57,8 +53,10 @@ pub async fn mastery_start(
         .with_context(|| format!("打开作业失败: {id}（.jojo/assignments/{id}/ 不存在？）"))?;
 
     let followups = max_followups.or(cfg.mastery_max_followups()).unwrap_or(5);
-    let provider = build_provider(cfg, 0)?;
-    let model = cfg.model_or_default();
+    // 装配走 jojo-app::Host（与 GUI/TUI 共用同一份 provider/会话构造）
+    let host = Host::from_cwd(cfg.clone())?;
+    let provider = host.provider()?;
+    let model = host.model();
 
     // 1. 概念抽取（复用已存的清单，除非 --reextract）
     let concepts: Vec<Concept> = if !reextract {
@@ -100,16 +98,11 @@ pub async fn mastery_start(
 
     // 2. 费曼会话
     let io: Arc<dyn CoachIO> = Arc::new(CliCoachIO);
-    let session = FeynmanSession::new(
-        provider,
-        MasteryConfig::new(&model).max_followups(followups),
-        io,
-    );
+    let session = host.mastery_session(io, Some(followups))?;
     let results = session.run(&mut store, &concepts).await?;
 
     // 3. 概念卡 + 掌握度报告
     println!("\n生成概念卡与掌握度报告…");
-    let provider = build_provider(cfg, 0)?;
     let cards = generate_cards(&provider, &mut store, &results, &model).await?;
     let report = generate_report(&provider, &mut store, &results, &model).await?;
 

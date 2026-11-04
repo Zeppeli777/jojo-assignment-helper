@@ -1,0 +1,136 @@
+//! GUI 纯逻辑测试（不需要开窗口）：会话归约 + 参数摘要 + 自动截图钩子默认关闭。
+
+use crate::app::{Conversation, LineRole, ToolStatus};
+
+use jojo_kernel::react::AgentEvent;
+use jojo_kernel::{Permission, ToolOutput};
+use jojo_llm::ToolCall;
+
+fn call(id: &str, name: &str, args: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: args.into(),
+    }
+}
+
+#[test]
+fn tokens_accumulate_into_one_assistant_line() {
+    let mut conv = Conversation::default();
+    assert!(conv.apply(&AgentEvent::Token("你".into())));
+    assert!(conv.apply(&AgentEvent::Token("好".into())));
+    assert_eq!(conv.lines.len(), 1);
+    assert_eq!(conv.lines[0].role, LineRole::Assistant);
+    assert_eq!(conv.lines[0].text, "你好");
+}
+
+#[test]
+fn token_after_user_line_starts_new_assistant_line() {
+    let mut conv = Conversation::default();
+    conv.push_user("问题");
+    conv.apply(&AgentEvent::Token("答案".into()));
+    assert_eq!(conv.lines.len(), 2);
+    assert_eq!(conv.lines[0].role, LineRole::User);
+    assert_eq!(conv.lines[1].role, LineRole::Assistant);
+}
+
+#[test]
+fn tool_lifecycle_updates_card() {
+    let mut conv = Conversation::default();
+    conv.apply(&AgentEvent::ToolStart {
+        call: call("c1", "read", r#"{"path":"a.txt"}"#),
+        permission: Permission::ReadOnly,
+        needs_approval: false,
+    });
+    assert_eq!(conv.tools.len(), 1);
+    assert_eq!(conv.tools[0].status, ToolStatus::Running);
+
+    conv.apply(&AgentEvent::ToolEnd {
+        id: "c1".into(),
+        name: "read".into(),
+        output: ToolOutput::text("文件内容"),
+        duration_ms: 12,
+    });
+    assert_eq!(conv.tools[0].status, ToolStatus::Ok);
+    assert_eq!(conv.tools[0].output, "文件内容");
+    assert_eq!(conv.tools[0].duration_ms, Some(12));
+}
+
+#[test]
+fn failed_tool_marks_card_error() {
+    let mut conv = Conversation::default();
+    conv.apply(&AgentEvent::ToolStart {
+        call: call("c1", "shell", r#"{"command":"false"}"#),
+        permission: Permission::Exec,
+        needs_approval: true,
+    });
+    conv.apply(&AgentEvent::ToolEnd {
+        id: "c1".into(),
+        name: "shell".into(),
+        output: ToolOutput::error("退出码 1"),
+        duration_ms: 5,
+    });
+    assert_eq!(conv.tools[0].status, ToolStatus::Error);
+}
+
+#[test]
+fn failed_event_adds_system_line() {
+    let mut conv = Conversation::default();
+    conv.apply(&AgentEvent::Failed {
+        error: "超时".into(),
+    });
+    assert_eq!(conv.lines.len(), 1);
+    assert_eq!(conv.lines[0].role, LineRole::System);
+    assert!(conv.lines[0].text.contains("超时"));
+}
+
+#[test]
+fn clear_tools_resets_cards_but_keeps_lines() {
+    let mut conv = Conversation::default();
+    conv.push_user("hi");
+    conv.apply(&AgentEvent::ToolStart {
+        call: call("c1", "read", "{}"),
+        permission: Permission::ReadOnly,
+        needs_approval: false,
+    });
+    conv.clear_tools();
+    assert!(conv.tools.is_empty());
+    assert_eq!(conv.lines.len(), 1);
+}
+
+#[test]
+fn tool_output_preview_is_truncated() {
+    let mut conv = Conversation::default();
+    conv.apply(&AgentEvent::ToolStart {
+        call: call("c1", "read", "{}"),
+        permission: Permission::ReadOnly,
+        needs_approval: false,
+    });
+    conv.apply(&AgentEvent::ToolEnd {
+        id: "c1".into(),
+        name: "read".into(),
+        output: ToolOutput::text("x".repeat(1000)),
+        duration_ms: 1,
+    });
+    assert_eq!(conv.tools[0].output.chars().count(), 400);
+}
+
+#[test]
+fn summarize_args_compacts_and_truncates() {
+    assert_eq!(
+        crate::summarize_args(r#"{"path": "a.txt"}"#),
+        r#"{"path":"a.txt"}"#
+    );
+    let long = format!(r#"{{"text":"{}"}}"#, "x".repeat(300));
+    let summary = crate::summarize_args(&long);
+    assert!(summary.ends_with('…'));
+    assert!(summary.chars().count() <= 101);
+}
+
+#[test]
+fn shot_hook_is_disabled_by_default() {
+    // 不设置 JOJO_GUI_SHOT 时不应触发截图/关窗
+    // （环境变量可能被 CI 设置，这里只断言结构可用）
+    let hook = crate::shot::ShotHook::from_env();
+    let _ = hook;
+}

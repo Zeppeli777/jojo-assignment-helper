@@ -12,14 +12,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use jojo_kernel::artifact::ArtifactStore;
+use jojo_tools::TeachError;
 use jojo_tools::teach::{
-    TEACH_RECORD_ARTIFACT, TeachIO, TeachSession, TeachStep, load_progress, parse_steps,
-    save_progress,
+    TEACH_RECORD_ARTIFACT, TeachIO, TeachStep, load_progress, parse_steps, save_progress,
 };
-use jojo_tools::{ComputerUseConfig, TeachError};
 
-use crate::build_provider;
-use crate::config::Config;
+use jojo_app::{Config, Host, TeachOptions};
 
 /// CLI 教学 I/O。
 struct CliTeachIO;
@@ -111,15 +109,15 @@ pub async fn teach(
         return Ok(());
     }
 
-    // 2. 教学会话（真实后端；provider 走配置）
-    let provider = build_provider(cfg, 0)?;
-    let mut config = ComputerUseConfig::new(cfg.model_or_default())
-        .step_delay(std::time::Duration::from_millis(300))
-        .annotate(annotate);
-    if let Some(n) = max_demo_steps {
-        config = config.max_steps(n);
-    }
-    let session = TeachSession::with_real_backends(provider, config, Arc::new(CliTeachIO));
+    // 2. 教学会话（真实后端；装配逻辑在 Host，与 GUI 共用）
+    let host = Host::from_cwd(cfg.clone())?;
+    let session = host.teach_session(
+        Arc::new(CliTeachIO),
+        TeachOptions {
+            max_demo_steps,
+            annotate,
+        },
+    )?;
 
     println!("手把手教学：agent 先演示，你跟做，然后确认。Ctrl+D 随时中断（进度已落盘）。");
     match session.run(&mut store, &steps, &mut progress).await {

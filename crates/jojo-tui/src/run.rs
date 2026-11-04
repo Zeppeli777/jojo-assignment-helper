@@ -16,15 +16,13 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use futures::StreamExt;
-use jojo_kernel::approval::{ApprovalRequest, Decision};
 use jojo_kernel::react::{AgentEvent, EventBus, ReActAgent};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
-use tokio::sync::oneshot;
 
 use crate::app::{App, AppStatus, OutboundMsg, PendingApproval};
-use crate::approver::TuiApprover;
+use crate::approver::{ApprovalPrompt, TuiApprover};
 use crate::ui;
 
 /// 渲染节流间隔（~30fps）。
@@ -48,8 +46,7 @@ where
     F: FnOnce(TuiApprover, EventBus) -> ReActAgent + Send,
 {
     // 先建通道再装配终端：装配失败不影响通道所有权
-    let (approval_tx, mut approval_rx) =
-        mpsc::unbounded_channel::<(ApprovalRequest, oneshot::Sender<Decision>)>();
+    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<ApprovalPrompt>();
     let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<OutboundMsg>();
 
     let bus = EventBus::default();
@@ -97,7 +94,7 @@ async fn run_loop(
     app: &mut App,
     key_events: &mut EventStream,
     events_rx: &mut tokio::sync::broadcast::Receiver<AgentEvent>,
-    approval_rx: &mut mpsc::UnboundedReceiver<(ApprovalRequest, oneshot::Sender<Decision>)>,
+    approval_rx: &mut mpsc::UnboundedReceiver<ApprovalPrompt>,
     outbound_rx: &mut mpsc::UnboundedReceiver<OutboundMsg>,
     outbound: &mpsc::UnboundedSender<OutboundMsg>,
     agent_task: &mut Option<tokio::task::JoinHandle<()>>,
@@ -131,10 +128,10 @@ async fn run_loop(
             }
             // 审批请求（TuiApprover → UI）
             approval = approval_rx.recv() => {
-                if let Some((request, tx)) = approval {
+                if let Some(prompt) = approval {
                     app.push_approval(PendingApproval {
-                        request,
-                        tx,
+                        request: prompt.request,
+                        tx: prompt.reply,
                         edit_buffer: None,
                         edit_error: None,
                     });

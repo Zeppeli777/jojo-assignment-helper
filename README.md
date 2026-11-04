@@ -71,11 +71,15 @@ cargo workspace：7 个库 crate + 1 个二进制。
 | `jojo-mastery` | 费曼教练、概念卡、掌握度报告 |
 | `jojo-tui` | ratatui 前端：会话视图 / 流程进度 / 审批弹窗 / 工件浏览器 |
 | `jojo-server` | （M4 可选）axum REST，兼容 final-project 的 API 语义 |
-| `src/`（bin `jojo`） | 二进制入口 |
+| `jojo-app` | 前端共享层：Config / Provider 装配 / 审批通道 / Host（CLI、TUI、GUI 共用同一套） |
+| `jojo-gui` | 桌面端（egui/eframe）：会话流、工具卡片、审批弹窗、作业列表 |
+| `src/`（bin `jojo`） | CLI 二进制入口 |
 
 ## 快速开始
 
 ```bash
+cargo run -p jojo-gui                   # 桌面 GUI（egui，和 CLI/TUI 共用同一个内核）
+
 cargo run -- chat                       # 纯对话 REPL（mock 后端：离线可演示，无需 key）
 cargo run -- chat --provider openai     # 纯对话 REPL（OpenAI 兼容端点，需要 key）
 cargo run -- chat --tools               # ReAct agent：内置工具 + CLI 审批（y/n/e）
@@ -98,6 +102,13 @@ cargo run -- teach replay <id>                        # 回放教学记录 + 截
 
 教学截图默认带可视化标注：红圈标出要操作的位置、虚拟光标（十字准星）、
 青色操作轨迹、黄色步骤序号；每步另出一张 `NN-trajectory.png` 全程轨迹图。
+
+GUI 调试钩子（视觉验收/回归）：
+
+```bash
+JOJO_GUI_SHOT=shot.png cargo run -p jojo-gui                 # 渲染 10 帧后自截图并退出
+JOJO_GUI_SHOT=shot.png JOJO_GUI_SHOT_FRAMES=60 JOJO_GUI_AUTOSUBMIT="你好" cargo run -p jojo-gui             # 自动发一条再截图
+```
 
 agent 模式工具集：read / write / patch / shell / search / web_fetch。
 危险操作（write/shell）默认弹审批：CLI 里输 `y`/`n`/`e`（e = 编辑参数后批准）；
@@ -125,6 +136,7 @@ REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常�
 - 2026-11-03：**M2 完成（内核成立 ★）**——ArtifactStore + Phase 状态机 + WorkflowEngine（节点卡点/goal 模式）+ 默认流水线 + SearchProvider + CLI run/resume/artifacts + 发布 workflow；185 测试全绿。
 - 2026-11-04：**M3 完成（M3-6 可选未做）**——概念抽取 + 费曼教练（结构化判定/追问上限可配）+ 概念卡 + 掌握度报告 + `jojo mastery start`；208 测试全绿。
 - 2026-11-04：**M4 完成**——computer-use（xcap/enigo/UIA，Gui 权限级）+ 多模态视觉回路 + 教学可视化标注（红圈/虚拟光标/轨迹/序号）+ 节点 GUI 模式 + `jojo teach` 教学与回放；303 测试全绿。
+- 2026-11-04：**GUI 起步（M6-G0/G1）**——抽出 `jojo-app` 前端共享层（CLI/TUI 已接入，装配只写一份），新增 egui 桌面端 `jojo-gui`（会话流/工具卡片/审批弹窗/作业列表 + 自截图验收）。
 - 2026-11-03：**M1 完成**（M1-7 可选未做）——Tool 体系 + ReAct 状态机 + 审批网关 + 六件套工具 + handlebars 提示词 + TUI；CLI `chat --tools` / `tui` 两个前端。
 - 2026-11-03：**M0 完成**（类型层 + MockProvider + OpenAI 兼容流式 + 重试 + chat REPL + 单测/集成测试 + CI 基线）。
 - 2026-11-01：workspace 骨架初始化完成（零第三方依赖），待安装 Rust 工具链后 `cargo check` 验证。

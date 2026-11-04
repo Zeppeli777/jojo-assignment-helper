@@ -13,5 +13,5 @@ pub mod run;
 mod ui;
 
 pub use app::{App, OutboundMsg, PendingApproval, Role, ToolCard, ToolStatus};
-pub use approver::TuiApprover;
+pub use approver::{ApprovalPrompt, TuiApprover};
 pub use run::run_tui;
