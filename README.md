@@ -49,8 +49,12 @@ Current status: **M2 complete — the kernel is alive** — everything from M0/M
 - computer-use (M4): screenshot / mouse_click / type_text / key_press / ui_read tools at a
   fourth `Gui` permission tier, a multimodal vision loop (screenshot → model decides →
   act → screenshot archived), a per-node GUI execution mode, and `jojo teach` — a
-  hands-on mode where the agent demonstrates each step (with screenshots), you follow
-  along, confirm, and move on; resumable progress and replay.
+  hands-on mode where the agent demonstrates each step, you follow along, confirm, and
+  move on; resumable progress and replay. Teaching screenshots are **visually annotated**:
+  a red circle marks the target, a virtual cursor shows where the pointer goes, the
+  operation trail is drawn as a numbered path, and each step gets a `NN-trajectory.png`
+  overview — annotations scale automatically to the screenshot resolution
+  (`--no-annotate` keeps raw screenshots).
 
 See [PLAN.md](PLAN.md) for the roadmap (M5: optional REST + dashboard).
 
@@ -88,8 +92,12 @@ cargo run -- mastery start <id>         # 费曼会话（你讲，它只挑错�
 
 # M4：手把手教学（GUI，仅 Windows）
 cargo run -- teach start <id> --steps-file steps.md   # agent 演示 → 你跟做 → 确认
+cargo run -- teach start <id> --no-annotate           # 截图不加红圈/轨迹（只留原图）
 cargo run -- teach replay <id>                        # 回放教学记录 + 截图
 ```
+
+教学截图默认带可视化标注：红圈标出要操作的位置、虚拟光标（十字准星）、
+青色操作轨迹、黄色步骤序号；每步另出一张 `NN-trajectory.png` 全程轨迹图。
 
 agent 模式工具集：read / write / patch / shell / search / web_fetch。
 危险操作（write/shell）默认弹审批：CLI 里输 `y`/`n`/`e`（e = 编辑参数后批准）；
@@ -116,7 +124,7 @@ REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常�
 
 - 2026-11-03：**M2 完成（内核成立 ★）**——ArtifactStore + Phase 状态机 + WorkflowEngine（节点卡点/goal 模式）+ 默认流水线 + SearchProvider + CLI run/resume/artifacts + 发布 workflow；185 测试全绿。
 - 2026-11-04：**M3 完成（M3-6 可选未做）**——概念抽取 + 费曼教练（结构化判定/追问上限可配）+ 概念卡 + 掌握度报告 + `jojo mastery start`；208 测试全绿。
-- 2026-11-04：**M4 完成**——computer-use（xcap/enigo/UIA，Gui 权限级）+ 多模态视觉回路 + 节点 GUI 模式 + `jojo teach` 教学与回放；287 测试全绿。
+- 2026-11-04：**M4 完成**——computer-use（xcap/enigo/UIA，Gui 权限级）+ 多模态视觉回路 + 教学可视化标注（红圈/虚拟光标/轨迹/序号）+ 节点 GUI 模式 + `jojo teach` 教学与回放；303 测试全绿。
 - 2026-11-03：**M1 完成**（M1-7 可选未做）——Tool 体系 + ReAct 状态机 + 审批网关 + 六件套工具 + handlebars 提示词 + TUI；CLI `chat --tools` / `tui` 两个前端。
 - 2026-11-03：**M0 完成**（类型层 + MockProvider + OpenAI 兼容流式 + 重试 + chat REPL + 单测/集成测试 + CI 基线）。
 - 2026-11-01：workspace 骨架初始化完成（零第三方依赖），待安装 Rust 工具链后 `cargo check` 验证。

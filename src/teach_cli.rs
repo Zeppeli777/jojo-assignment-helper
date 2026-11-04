@@ -68,6 +68,7 @@ pub async fn teach(
     id: &str,
     steps_file: Option<&str>,
     max_demo_steps: Option<usize>,
+    annotate: bool,
 ) -> Result<()> {
     let workspace = std::env::current_dir().context("取当前目录失败")?;
     let mut store = ArtifactStore::open(&workspace, id)
@@ -113,7 +114,8 @@ pub async fn teach(
     // 2. 教学会话（真实后端；provider 走配置）
     let provider = build_provider(cfg, 0)?;
     let mut config = ComputerUseConfig::new(cfg.model_or_default())
-        .step_delay(std::time::Duration::from_millis(300));
+        .step_delay(std::time::Duration::from_millis(300))
+        .annotate(annotate);
     if let Some(n) = max_demo_steps {
         config = config.max_steps(n);
     }

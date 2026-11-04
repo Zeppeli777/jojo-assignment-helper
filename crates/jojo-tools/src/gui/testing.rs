@@ -8,17 +8,16 @@ use std::sync::Mutex;
 
 use super::{CapturedScreen, GuiError, InputBackend, MouseButton, ScreenCapture, UiNode, UiReader};
 
-/// 占位 PNG（1x1 透明像素，尺寸元数据由字段给出）。
-fn placeholder_png() -> Vec<u8> {
-    // 标准 1x1 透明 PNG
-    const PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-    PNG.to_vec()
+/// 占位 PNG（按声明尺寸生成浅灰画布，方便标注测试真实命中像素）。
+fn placeholder_png(width: u32, height: u32) -> Vec<u8> {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    let (w, h) = (width.max(1), height.max(1));
+    let img = RgbaImage::from_pixel(w, h, Rgba([240, 240, 240, 255]));
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut cursor, ImageFormat::Png)
+        .expect("占位 PNG 编码不应失败");
+    cursor.into_inner()
 }
 
 /// 脚本化截图：固定尺寸 + 占位 PNG。
@@ -37,7 +36,7 @@ impl ScriptedScreenCapture {
 impl ScreenCapture for ScriptedScreenCapture {
     fn capture(&self) -> Result<CapturedScreen, GuiError> {
         Ok(CapturedScreen {
-            png: placeholder_png(),
+            png: placeholder_png(self.width, self.height),
             width: self.width,
             height: self.height,
         })

@@ -7,6 +7,8 @@ description = "内置工具：fs 读/写/patch、shell（Git Bash/PowerShell 双
 [dependencies]
 async-trait = { workspace = true }
 ignore = { workspace = true }
+# 图像处理：截图 PNG 编解码 + 教学标注绘制（跨平台纯 Rust）
+image = { version = "0.25", default-features = false, features = ["png"] }
 jojo-llm = { workspace = true }
 jojo-kernel = { workspace = true }
 regex = { workspace = true }
@@ -21,7 +23,6 @@ tracing = { workspace = true }
 # computer-use 依赖仅 Windows 需要（Linux/macOS 用桩后端）
 [target.'cfg(windows)'.dependencies]
 enigo = "0.6"
-image = { version = "0.25", default-features = false, features = ["png"] }
 uiautomation = "0.25"
 xcap = "0.9"
 

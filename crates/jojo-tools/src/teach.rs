@@ -138,11 +138,15 @@ impl std::fmt::Debug for TeachSession {
     }
 }
 
-/// 演示期的 step sink：截图落盘 + 记录动作（不在这里做异步通知）。
+/// 演示期的 step sink：截图落盘（优先标注版）+ 记录动作 + 累积操作轨迹。
 struct DemoSink<'a> {
     store: &'a ArtifactStore,
     notes: Vec<String>,
     screenshots: Vec<PathBuf>,
+    /// 全程点击落点（跨教学步骤累积，画整条操作轨迹）。
+    clicks: &'a mut Vec<(i32, i32)>,
+    /// 本步最后一张原图（生成轨迹图用）。
+    last_png: Option<Vec<u8>>,
 }
 
 impl StepSink for DemoSink<'_> {
@@ -153,10 +157,36 @@ impl StepSink for DemoSink<'_> {
             record.action.summary(),
             if record.ok { "" } else { "（失败）" }
         ));
-        match self.store.save_screenshot(&record.screenshot_png) {
+        // 教学留证优先存标注版（红圈/光标/轨迹/序号），没有则存原图
+        let png = record
+            .annotated_png
+            .as_ref()
+            .unwrap_or(&record.screenshot_png);
+        match self.store.save_screenshot(png) {
             Ok(path) => self.screenshots.push(path),
             Err(e) => tracing::warn!(error = %e, "截图落盘失败"),
         }
+        if let crate::GuiAction::Click { x, y, .. } = record.action {
+            self.clicks.push((x, y));
+        }
+        self.last_png = Some(record.screenshot_png.clone());
+    }
+}
+
+impl DemoSink<'_> {
+    /// 在本步最后一张截图上画全程操作轨迹（整段教学的可视化总结）。
+    fn save_trajectory(&self, store: &ArtifactStore, step_no: u32) -> Option<PathBuf> {
+        let base = self.last_png.as_ref()?;
+        if self.clicks.is_empty() {
+            return None;
+        }
+        let annotations = crate::annotate::demo_annotations(self.clicks, None, step_no);
+        let annotated = crate::annotate::annotate_png(base, &annotations).ok()?;
+        let dir = store.screenshots_dir();
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("{step_no:02}-trajectory.png"));
+        std::fs::write(&path, annotated).ok()?;
+        Some(path)
     }
 }
 
@@ -203,6 +233,8 @@ impl TeachSession {
             return Err(TeachError::NoSteps);
         }
         let mut record = String::from("# 教学记录\n\n");
+        // 全程操作轨迹（跨教学步骤累积）
+        let mut trail: Vec<(i32, i32)> = Vec::new();
         for (idx, step) in steps.iter().enumerate() {
             if progress.is_done(idx) {
                 record.push_str(&format!(
@@ -219,6 +251,8 @@ impl TeachSession {
                 store,
                 notes: Vec::new(),
                 screenshots: Vec::new(),
+                clicks: &mut trail,
+                last_png: None,
             };
             let task = if step.detail.is_empty() {
                 step.title.clone()
@@ -236,7 +270,11 @@ impl TeachSession {
                     format!("演示失败：{e}")
                 }
             };
+            let trajectory = sink.save_trajectory(store, idx as u32 + 1);
             for path in &sink.screenshots {
+                self.io.screenshot_saved(path).await;
+            }
+            if let Some(path) = &trajectory {
                 self.io.screenshot_saved(path).await;
             }
 
@@ -266,6 +304,9 @@ impl TeachSession {
             }
             for shot in &sink.screenshots {
                 record.push_str(&format!("  - 截图：{}\n", shot.display()));
+            }
+            if let Some(path) = &trajectory {
+                record.push_str(&format!("  - 操作轨迹图：{}\n", path.display()));
             }
             record.push('\n');
             store.save_artifact(TEACH_RECORD_ARTIFACT, "md", &record)?;
@@ -475,6 +516,45 @@ mod tests {
         assert!(progress.completed.is_empty(), "未确认的步骤不应标记完成");
         let (_, record) = store.latest(TEACH_RECORD_ARTIFACT).unwrap();
         assert!(record.contains("未确认"));
+    }
+
+    #[tokio::test]
+    async fn trajectory_image_is_written() {
+        // 演示中有两次点击 → 应产出 NN-trajectory.png（整段轨迹图）
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            jojo_kernel::ArtifactStore::init(dir.path(), "hw", "实验作业", "x").unwrap();
+        let io = ScriptedIO::new();
+        let s = TeachSession::new(
+            Arc::new(MockProvider::with_script(
+                "mock",
+                vec![
+                    MockReply::Text(r#"{"action":"click","x":10,"y":10}"#.into()),
+                    MockReply::Text(r#"{"action":"click","x":60,"y":40}"#.into()),
+                    MockReply::Text(r#"{"action":"done","summary":"演示完"}"#.into()),
+                ],
+            )),
+            ComputerUseConfig::new("m").step_delay(Duration::ZERO),
+            Arc::new(ScriptedScreenCapture::new(120, 90)),
+            Arc::new(RecordingInputBackend::new()),
+            io,
+        );
+        let mut progress = TeachProgress::default();
+        s.run(&mut store, &steps(), &mut progress).await.unwrap();
+
+        let dir_path = store.screenshots_dir();
+        let names: Vec<String> = std::fs::read_dir(&dir_path)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n.ends_with("-trajectory.png")),
+            "应生成轨迹图，实际文件：{names:?}"
+        );
+        // 教学记录里引用了轨迹图
+        let (_, record) = store.latest(TEACH_RECORD_ARTIFACT).unwrap();
+        assert!(record.contains("操作轨迹图"), "记录应引用轨迹图");
     }
 
     #[tokio::test]

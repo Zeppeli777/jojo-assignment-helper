@@ -40,6 +40,8 @@ pub struct ComputerUseConfig {
     pub step_delay: Duration,
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
+    /// 是否给截图加教学标注（红圈/虚拟光标/轨迹/序号）。默认开。
+    pub annotate: bool,
 }
 
 impl ComputerUseConfig {
@@ -50,7 +52,14 @@ impl ComputerUseConfig {
             step_delay: Duration::from_millis(500),
             temperature: None,
             max_tokens: None,
+            annotate: true,
         }
+    }
+
+    /// 关闭截图标注（纯原图留证）。
+    pub fn annotate(mut self, on: bool) -> Self {
+        self.annotate = on;
+        self
     }
 
     pub fn max_steps(mut self, n: usize) -> Self {
@@ -69,6 +78,8 @@ impl ComputerUseConfig {
 pub struct StepRecord {
     pub index: usize,
     pub screenshot_png: Vec<u8>,
+    /// 标注版截图（红圈/光标/轨迹/序号）；`annotate=false` 或标注失败时为 None。
+    pub annotated_png: Option<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub action: GuiAction,
@@ -147,6 +158,9 @@ impl ComputerUseSession {
             Message::user(format!("任务：{task}")),
         ];
 
+        // 已发生的点击落点（教学轨迹用）
+        let mut clicks: Vec<(i32, i32)> = Vec::new();
+
         for index in 1..=self.config.max_steps {
             // 1. 看当前屏幕
             let shot = self
@@ -174,6 +188,7 @@ impl ComputerUseSession {
                     sink.on_step(&StepRecord {
                         index,
                         screenshot_png: shot.png.clone(),
+                        annotated_png: self.annotate(&shot.png, &clicks, None, index),
                         width: shot.width,
                         height: shot.height,
                         action: GuiAction::Wait { ms: 0 },
@@ -200,9 +215,19 @@ impl ComputerUseSession {
                 },
             };
             let elapsed_ms = started.elapsed().as_millis() as u64;
+            // 标注：本步点击目标画红圈+光标，历史落点画轨迹与序号
+            let current = match &action {
+                GuiAction::Click { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            };
+            let annotated = self.annotate(&shot.png, &clicks, current, index);
+            if let Some(point) = current {
+                clicks.push(point);
+            }
             sink.on_step(&StepRecord {
                 index,
                 screenshot_png: shot.png.clone(),
+                annotated_png: annotated,
                 width: shot.width,
                 height: shot.height,
                 action: action.clone(),
@@ -228,6 +253,27 @@ impl ComputerUseSession {
             )));
         }
         Err(SessionError::MaxSteps(self.config.max_steps))
+    }
+
+    /// 生成标注版截图（失败时返回 None，不阻断流程）。
+    fn annotate(
+        &self,
+        png: &[u8],
+        previous: &[(i32, i32)],
+        current: Option<(i32, i32)>,
+        index: usize,
+    ) -> Option<Vec<u8>> {
+        if !self.config.annotate {
+            return None;
+        }
+        let annotations = crate::annotate::demo_annotations(previous, current, index as u32);
+        match crate::annotate::annotate_png(png, &annotations) {
+            Ok(out) => Some(out),
+            Err(e) => {
+                tracing::warn!(error = %e, "截图标注失败，回退原图");
+                None
+            }
+        }
     }
 
     fn execute(&self, action: &GuiAction) -> Result<(), GuiError> {
@@ -401,6 +447,45 @@ mod tests {
         assert_eq!(sink.records.len(), 1);
         assert!(!sink.records[0].ok);
         assert!(sink.records[0].error.is_some());
+    }
+
+    #[tokio::test]
+    async fn annotated_png_generated_for_clicks() {
+        let s = session(vec![
+            MockReply::Text(r#"{"action":"click","x":100,"y":100}"#.into()),
+            MockReply::Text(r#"{"action":"done","summary":"完成"}"#.into()),
+        ]);
+        let mut sink = CollectSink::default();
+        s.run("点击", &mut sink).await.unwrap();
+        let click_step = &sink.records[0];
+        let annotated = click_step.annotated_png.as_ref().expect("应生成标注版截图");
+        // 标注版与原图不同（画了红圈/光标/序号）
+        assert_ne!(annotated, &click_step.screenshot_png);
+        // 仍是合法 PNG
+        assert_eq!(&annotated[..4], &[0x89, 0x50, 0x4E, 0x47]);
+        // done 步没有目标也不 panic；非点击步也应有标注（含轨迹）
+        assert!(sink.records[1].annotated_png.is_some());
+    }
+
+    #[tokio::test]
+    async fn annotation_can_be_disabled() {
+        let s = ComputerUseSession::new(
+            Arc::new(MockProvider::with_script(
+                "mock",
+                vec![MockReply::Text(r#"{"action":"click","x":1,"y":1}"#.into())],
+            )),
+            Arc::new(ScriptedScreenCapture::new(8, 8)),
+            Arc::new(RecordingInputBackend::new()),
+            ComputerUseConfig::new("m")
+                .step_delay(Duration::ZERO)
+                .annotate(false),
+        );
+        let mut sink = CollectSink::default();
+        let _ = s.run("任务", &mut sink).await;
+        assert!(
+            sink.records[0].annotated_png.is_none(),
+            "关掉标注后应为 None"
+        );
     }
 
     #[test]

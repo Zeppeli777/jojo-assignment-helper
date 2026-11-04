@@ -162,6 +162,9 @@ enum TeachCmd {
         /// 单步演示的最大视觉回路步数（默认 20）
         #[arg(long)]
         max_demo_steps: Option<usize>,
+        /// 截图不加教学标注（红圈/虚拟光标/轨迹），只留原图
+        #[arg(long)]
+        no_annotate: bool,
         /// LLM 后端：mock | openai
         #[arg(long)]
         provider: Option<String>,
@@ -316,11 +319,19 @@ async fn main() -> Result<()> {
                     id,
                     steps_file,
                     max_demo_steps,
+                    no_annotate,
                     provider,
                     model,
                 } => {
                     apply_provider_overrides(&mut cfg, provider, model, None);
-                    teach(&cfg, &id, steps_file.as_deref(), max_demo_steps).await
+                    teach(
+                        &cfg,
+                        &id,
+                        steps_file.as_deref(),
+                        max_demo_steps,
+                        !no_annotate,
+                    )
+                    .await
                 }
                 TeachCmd::Replay { id } => teach_replay(&cfg, &id).await,
             }

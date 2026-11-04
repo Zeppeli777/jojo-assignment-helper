@@ -11,6 +11,7 @@
 //! 每个工具标注 Permission，由 jojo-kernel 的 ToolRegistry 按角色挂载子集；
 //! md & docx 导出随 mastery 模块（M3）落地。
 
+mod annotate;
 mod gui;
 mod patch;
 mod read;
@@ -23,6 +24,9 @@ mod web_fetch;
 mod web_search;
 mod write;
 
+pub use annotate::{
+    AnnotateError, Annotation, CYAN, Color, INK, RED, WHITE, YELLOW, annotate_png, demo_annotations,
+};
 pub use gui::session::{
     ComputerUseConfig, ComputerUseSession, SessionError, StepRecord, StepSink,
     VISION_SYSTEM_TEMPLATE, base64_encode,
