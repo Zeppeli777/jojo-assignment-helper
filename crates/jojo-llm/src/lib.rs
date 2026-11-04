@@ -19,5 +19,6 @@ pub use openai::OpenAiProvider;
 pub use provider::{ChatStream, Provider};
 pub use retry::RetryPolicy;
 pub use types::{
-    ChatRequest, ChatResponse, Message, Role, StreamEvent, ToolCall, ToolDefinition, Usage,
+    ChatRequest, ChatResponse, ImageContent, Message, Role, StreamEvent, ToolCall, ToolDefinition,
+    Usage,
 };

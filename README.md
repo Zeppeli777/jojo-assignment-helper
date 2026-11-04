@@ -46,7 +46,13 @@ Current status: **M2 complete — the kernel is alive** — everything from M0/M
   (structured mastery judgment; follow-up cap configurable, default 5, 0 = unlimited)
   → concept cards → a mastery report — all artifacts land in the same store.
 
-See [PLAN.md](PLAN.md) for the roadmap (M4: computer-use + hands-on teaching).
+- computer-use (M4): screenshot / mouse_click / type_text / key_press / ui_read tools at a
+  fourth `Gui` permission tier, a multimodal vision loop (screenshot → model decides →
+  act → screenshot archived), a per-node GUI execution mode, and `jojo teach` — a
+  hands-on mode where the agent demonstrates each step (with screenshots), you follow
+  along, confirm, and move on; resumable progress and replay.
+
+See [PLAN.md](PLAN.md) for the roadmap (M5: optional REST + dashboard).
 
 ## 结构
 
@@ -79,6 +85,10 @@ cargo run -- artifacts ls [id]          # 工件浏览（show/diff 同族）
 
 # M3：掌握作业
 cargo run -- mastery start <id>         # 费曼会话（你讲，它只挑错和追问）
+
+# M4：手把手教学（GUI，仅 Windows）
+cargo run -- teach start <id> --steps-file steps.md   # agent 演示 → 你跟做 → 确认
+cargo run -- teach replay <id>                        # 回放教学记录 + 截图
 ```
 
 agent 模式工具集：read / write / patch / shell / search / web_fetch。
@@ -106,6 +116,7 @@ REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常�
 
 - 2026-11-03：**M2 完成（内核成立 ★）**——ArtifactStore + Phase 状态机 + WorkflowEngine（节点卡点/goal 模式）+ 默认流水线 + SearchProvider + CLI run/resume/artifacts + 发布 workflow；185 测试全绿。
 - 2026-11-04：**M3 完成（M3-6 可选未做）**——概念抽取 + 费曼教练（结构化判定/追问上限可配）+ 概念卡 + 掌握度报告 + `jojo mastery start`；208 测试全绿。
+- 2026-11-04：**M4 完成**——computer-use（xcap/enigo/UIA，Gui 权限级）+ 多模态视觉回路 + 节点 GUI 模式 + `jojo teach` 教学与回放；287 测试全绿。
 - 2026-11-03：**M1 完成**（M1-7 可选未做）——Tool 体系 + ReAct 状态机 + 审批网关 + 六件套工具 + handlebars 提示词 + TUI；CLI `chat --tools` / `tui` 两个前端。
 - 2026-11-03：**M0 完成**（类型层 + MockProvider + OpenAI 兼容流式 + 重试 + chat REPL + 单测/集成测试 + CI 基线）。
 - 2026-11-01：workspace 骨架初始化完成（零第三方依赖），待安装 Rust 工具链后 `cargo check` 验证。

@@ -136,13 +136,21 @@ async fn agent_write_succeeds_after_approve() {
 #[tokio::test]
 async fn default_registry_exposes_all_tools() {
     let registry = default_registry(ShellBackend::GitBash);
-    assert_eq!(registry.len(), 6);
-    for name in ["read", "write", "patch", "shell", "search", "web_fetch"] {
+    assert_eq!(registry.len(), 7);
+    for name in [
+        "read",
+        "write",
+        "patch",
+        "shell",
+        "search",
+        "web_fetch",
+        "web_search",
+    ] {
         assert!(registry.contains(name), "缺少工具 {name}");
     }
     // schema 能转成 LLM wire 定义
     let defs: Vec<jojo_llm::ToolDefinition> =
         registry.schemas().iter().map(|s| s.to_llm()).collect();
-    assert_eq!(defs.len(), 6);
+    assert_eq!(defs.len(), 7);
     assert!(defs.iter().all(|d| d.parameters.is_object()));
 }

@@ -29,14 +29,33 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 // ---------------------------------------------------------------- wire 类型
 
 /// wire 层消息（OpenAI 协议：role 小写）。
+///
+/// `content` 在无图片时是字符串；带图片时序列化为 parts 数组
+/// （`[{"type":"text",...},{"type":"image_url",...}]`）——用 `serde_json::Value`
+/// 承载两种形态。
 #[derive(Debug, Serialize)]
 struct WireMessage<'a> {
     role: &'a Role,
-    content: &'a str,
+    content: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<WireToolCallOut<'a>>>,
+}
+
+/// 无图片 → 纯字符串；有图片 → text part + image parts。
+fn wire_content(text: &str, images: &[crate::ImageContent]) -> Value {
+    if images.is_empty() {
+        return Value::String(text.to_string());
+    }
+    let mut parts = vec![serde_json::json!({"type": "text", "text": text})];
+    for image in images {
+        parts.push(serde_json::json!({
+            "type": "image_url",
+            "image_url": {"url": image.data_url()},
+        }));
+    }
+    Value::Array(parts)
 }
 
 /// wire 层工具定义（function calling）。
@@ -322,7 +341,7 @@ impl OpenAiProvider {
                 .iter()
                 .map(|m| WireMessage {
                     role: &m.role,
-                    content: m.content.as_str(),
+                    content: wire_content(&m.content, &m.images),
                     tool_call_id: m.tool_call_id.as_deref(),
                     tool_calls: m.tool_calls.as_ref().map(|calls| {
                         calls
@@ -779,6 +798,31 @@ mod tests {
         assert_eq!(json["messages"][2]["tool_call_id"], "call_1");
         // 纯文本消息不带 tool 字段
         assert!(json["messages"][0].get("tool_call_id").is_none());
+    }
+
+    #[test]
+    fn images_serialize_as_content_parts() {
+        let p = OpenAiProvider::builder("k").build().unwrap();
+        let req = ChatRequest::new(
+            "gpt-4o",
+            vec![Message::user_with_images(
+                "这是什么",
+                vec![crate::ImageContent::png("aGk=")],
+            )],
+        );
+        let body = p.build_request(&req, false);
+        let json = serde_json::to_value(&body).unwrap();
+        let content = &json["messages"][0]["content"];
+        assert!(content.is_array(), "带图片应序列化为 parts 数组");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "这是什么");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,aGk=");
+
+        // 无图片仍是字符串
+        let req = ChatRequest::new("gpt-4o", vec![Message::user("纯文本")]);
+        let json = serde_json::to_value(p.build_request(&req, false)).unwrap();
+        assert_eq!(json["messages"][0]["content"], "纯文本");
     }
 
     #[tokio::test]

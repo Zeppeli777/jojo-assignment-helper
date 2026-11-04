@@ -8,6 +8,7 @@
 
 mod config;
 mod mastery_cli;
+mod teach_cli;
 mod workflow_cli;
 
 use std::io::{BufRead, Write};
@@ -28,6 +29,7 @@ use tracing::info;
 
 use crate::config::Config;
 use crate::mastery_cli::mastery_start;
+use crate::teach_cli::{teach, teach_replay};
 use crate::workflow_cli::{artifacts_cmd, resume_workflow, run_workflow};
 
 #[derive(Parser)]
@@ -141,6 +143,34 @@ enum Command {
         #[command(subcommand)]
         cmd: MasteryCmd,
     },
+
+    /// teach：手把手教学（agent 演示 → 你跟做 → 校验 → 下一步）
+    Teach {
+        #[command(subcommand)]
+        cmd: TeachCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TeachCmd {
+    /// 对已归档作业开一场手把手教学
+    Start {
+        id: String,
+        /// markdown 步骤文件（编号列表；缺省从 plan/analysis 工件解析）
+        #[arg(long)]
+        steps_file: Option<String>,
+        /// 单步演示的最大视觉回路步数（默认 20）
+        #[arg(long)]
+        max_demo_steps: Option<usize>,
+        /// LLM 后端：mock | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// 回放教学过程（教学记录 + 截图清单）
+    Replay { id: String },
 }
 
 #[derive(Subcommand)]
@@ -277,6 +307,22 @@ async fn main() -> Result<()> {
                     apply_provider_overrides(&mut cfg, provider, model, None);
                     mastery_start(&cfg, &id, max_followups, reextract).await
                 }
+            }
+        }
+        Command::Teach { cmd } => {
+            let mut cfg = Config::load();
+            match cmd {
+                TeachCmd::Start {
+                    id,
+                    steps_file,
+                    max_demo_steps,
+                    provider,
+                    model,
+                } => {
+                    apply_provider_overrides(&mut cfg, provider, model, None);
+                    teach(&cfg, &id, steps_file.as_deref(), max_demo_steps).await
+                }
+                TeachCmd::Replay { id } => teach_replay(&cfg, &id).await,
             }
         }
     }

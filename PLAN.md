@@ -61,11 +61,11 @@
 
 ## M4 — 实验与 GUI：computer-use + 手把手教学（Q3 新增，差异化大件）
 
-- [ ] **M4-1 computer-use 工具集**：截图捕获、键鼠注入、Windows UI Automation 读控件；新增 **GUI** 权限级（与 ReadOnly / Write / Exec 并列）挂进 ToolRegistry。
-- [ ] **M4-2 视觉回路**：截图 → 多模态模型决策下一步操作（遗留③：owner 端点默认支持图片输入）；每步截图落盘 ArtifactStore（`artifacts/screenshots/NN-*.png`），形成操作过程记录。
-- [ ] **M4-3 实验操作执行**：generate 节点可选 GUI 执行模式——在实验软件里按步骤完成操作，全程截图留证。
-- [ ] **M4-4 手把手教学模式 `jojo teach <assignment-id>`**：与代做分开的交互模式——agent 分步演示（每步附截图/说明）→ 用户跟做 → 校验用户界面状态（截图比对 / 用户确认）→ 下一步；产教学记录工件。
-- [ ] **M4-5 教学进度与回放**：步骤完成度追踪；事后可回放整个操作/教学过程。
+- [x] **M4-1 computer-use 工具集**：截图捕获（xcap）、键鼠注入（enigo）、Windows UI Automation 读控件（uiautomation）；新增 **GUI** 权限级（`Permission::Gui`，与 ReadOnly/Write/Exec 并列）挂进 ToolRegistry；**后端全部 trait 化**（`ScreenCapture`/`InputBackend`/`UiReader`），测试走录制回放替身、绝不碰真实桌面。
+- [x] **M4-2 视觉回路**：截图 → 多模态模型决策下一步（`Message::images` + OpenAI `image_url` parts，遗留③落地）；动作 JSON 协议（click/type/key/wait/done）；每步截图落盘 `artifacts/screenshots/NN-step.png` 形成操作过程记录；解析失败也留证（截图 + 模型原始回复）。`max_steps` 硬上限防跑飞。
+- [x] **M4-3 实验操作执行**：节点 `gui: true` 即 GUI 执行模式——额外挂载 computer-use 工具，截图自动落 store。
+- [x] **M4-4 手把手教学模式 `jojo teach start <id>`**：与代做分开的交互模式——agent 分步演示（视觉回路自主操作 + 每步截图）→ 用户跟做 → 用户确认校验 → 下一步；步骤来源 CLI `--steps-file` 或 plan/analysis 工件；产出教学记录工件。
+- [x] **M4-5 教学进度与回放**：`teach-progress.json` 断点续教（随时中断）；`jojo teach replay <id>` 打印教学记录 + 截图清单作为回放材料。
 
 **验收**：在目标实验软件上完成一次真实流程——goal 式全自动跑通并留证；teach 模式带用户一步步做完并产出教学记录。
 
@@ -85,9 +85,10 @@
 
 ## 当前状态
 
+- ✅ 2026-11-04 **M4 完成（差异化大件）**：computer-use 工具集（xcap/enigo/UIA，Gui 第四权限级，后端 trait 化 + 录制回放测试）+ 多模态视觉回路（截图→决策→执行→留证）+ 节点 GUI 执行模式 + `jojo teach` 手把手教学与回放；**287 个测试全绿**。
 - ✅ 2026-11-04 **M3 完成（M3-6 可选未做）**：概念抽取（专业名词保留）+ 费曼教练（S5 结构化判定 / S4 追问上限可配可关 / 全程落盘）+ 概念卡 + 掌握度报告 + `jojo mastery start` CLI；**208 个测试全绿**。
 - ✅ 2026-11-03 **M2 完成（内核成立 ★）**：ArtifactStore（纯文件工件协议、状态即文件）+ 宏观 Phase 状态机（BFS path_to 支持跳阶段）+ WorkflowEngine（节点卡点 Q9 + goal 模式 + review 循环）+ 默认流水线七节点 + SearchProvider 三免 key 源 + CLI run/resume/artifacts（断点恢复、kill 后续跑）+ tag 发布 workflow。**185 个测试全绿**，fmt/clippy 干净。
 - ✅ 2026-11-03 **M1 完成**（M1-7 可选未做）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。
 - ✅ 2026-11-03 **M0 完成**：T0/T1 通过；jojo-llm 类型层 + MockProvider + OpenAI 兼容流式 + 429/5xx 退避重试 + `jojo chat` REPL（mock 离线可演示）+ tracing + CI 基线。
 - ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）；遗留小项清零（MIT / 免费搜索链 / 多模态可用）。
-- ⏭️ 下一步：M4 实验与 GUI（computer-use 工具集 + 视觉回路 + `jojo teach` 手把手教学）；可选补齐 M1-7 AnthropicProvider / M3-6 docx 导出。
+- ⏭️ 下一步：M5（可选）REST + Dashboard（axum，对齐 final-project API 语义，移植 React dashboard；工件量大了再上 rusqlite 索引）；可选补齐 M1-7 AnthropicProvider / M3-6 docx 导出。

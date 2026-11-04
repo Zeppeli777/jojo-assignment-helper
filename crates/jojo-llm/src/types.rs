@@ -23,7 +23,30 @@ pub enum Role {
     Tool,
 }
 
-/// 一条对话消息。`content` 当前为纯文本。
+/// 一张图片（base64 data，M4 视觉回路用；多模态端点默认支持——遗留③）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageContent {
+    /// MIME 类型，如 `image/png`。
+    pub media_type: String,
+    /// base64 编码的图片字节。
+    pub data_base64: String,
+}
+
+impl ImageContent {
+    pub fn png(data_base64: impl Into<String>) -> Self {
+        Self {
+            media_type: "image/png".into(),
+            data_base64: data_base64.into(),
+        }
+    }
+
+    /// data URL 形式（OpenAI wire 的 `image_url` 接受它）。
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.media_type, self.data_base64)
+    }
+}
+
+/// 一条对话消息。`content` 为纯文本；图片走 `images`（M4 视觉回路）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
@@ -34,6 +57,9 @@ pub struct Message {
     /// `role = Assistant` 时携带本消息发起的工具调用（回放历史时需要）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
+    /// 随消息附带的图片（与 content 同时出现时，wire 层转成多 part 内容）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageContent>,
 }
 
 impl Message {
@@ -56,6 +82,7 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: Some(calls),
+            images: Vec::new(),
         }
     }
 
@@ -66,6 +93,18 @@ impl Message {
             content: content.into(),
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: None,
+            images: Vec::new(),
+        }
+    }
+
+    /// 带图片的消息（视觉回路：截图 + 指令）。
+    pub fn user_with_images(content: impl Into<String>, images: Vec<ImageContent>) -> Self {
+        Self {
+            role: Role::User,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            images,
         }
     }
 
@@ -75,6 +114,7 @@ impl Message {
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
+            images: Vec::new(),
         }
     }
 }
@@ -302,6 +342,21 @@ mod tests {
         let json = serde_json::to_string(&Role::Assistant).unwrap();
         assert_eq!(json, "\"assistant\"");
         assert_eq!(serde_json::to_string(&Role::Tool).unwrap(), "\"tool\"");
+    }
+
+    #[test]
+    fn user_with_images_roundtrip() {
+        let m = Message::user_with_images("看这张图", vec![ImageContent::png("aGVsbG8=")]);
+        assert_eq!(m.role, Role::User);
+        assert_eq!(m.images.len(), 1);
+        assert_eq!(m.images[0].media_type, "image/png");
+        assert_eq!(m.images[0].data_url(), "data:image/png;base64,aGVsbG8=");
+        // 序列化：images 非空才出现
+        let json = serde_json::to_value(&m).unwrap();
+        assert!(json["images"].is_array());
+        // 纯文本消息不带 images 字段
+        let u = serde_json::to_value(Message::user("hi")).unwrap();
+        assert!(u.get("images").is_none());
     }
 
     #[test]

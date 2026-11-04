@@ -1,0 +1,175 @@
+//! M4-4/5 CLI：`jojo teach <id>` 手把手教学 + `jojo teach replay <id>` 回放。
+//!
+//! - 步骤来源：`--steps-file`（markdown）> plan 工件 > analysis 工件；
+//! - 演示由视觉回路自主完成（Windows 真实后端；每步截图落
+//!   `artifacts/screenshots/`）；用户跟做后确认，进度落 `teach-progress.json`，
+//!   随时中断随时 `jojo teach <id>` 续教；
+//! - `replay` 打印教学记录 + 截图清单（回放材料就是这些文件）。
+
+use std::io::{BufRead, Write};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use jojo_kernel::artifact::ArtifactStore;
+use jojo_tools::teach::{
+    TEACH_RECORD_ARTIFACT, TeachIO, TeachSession, TeachStep, load_progress, parse_steps,
+    save_progress,
+};
+use jojo_tools::{ComputerUseConfig, TeachError};
+
+use crate::build_provider;
+use crate::config::Config;
+
+/// CLI 教学 I/O。
+struct CliTeachIO;
+
+#[async_trait]
+impl TeachIO for CliTeachIO {
+    async fn announce(&self, idx: usize, total: usize, step: &TeachStep) {
+        println!(
+            "\n════════ 第 {}/{} 步：{} ════════",
+            idx + 1,
+            total,
+            step.title
+        );
+        if !step.detail.is_empty() {
+            println!("{}", step.detail);
+        }
+    }
+
+    async fn demo_note(&self, text: &str) {
+        println!("\n🤖 {text}");
+    }
+
+    async fn screenshot_saved(&self, path: &std::path::Path) {
+        println!("   📸 截图已保存：{}", path.display());
+    }
+
+    async fn confirm_followed(&self, step: &TeachStep) -> bool {
+        print!("\n你已经自己做完「{}」了吗？[y]es / [N]o > ", step.title);
+        std::io::stdout().flush().ok();
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(0) => false, // EOF：按未确认处理（进度不推进）
+            Ok(_) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
+            Err(_) => false,
+        }
+    }
+
+    async fn notice(&self, text: &str) {
+        println!("{text}");
+    }
+}
+
+/// `jojo teach <id>`
+pub async fn teach(
+    cfg: &Config,
+    id: &str,
+    steps_file: Option<&str>,
+    max_demo_steps: Option<usize>,
+) -> Result<()> {
+    let workspace = std::env::current_dir().context("取当前目录失败")?;
+    let mut store = ArtifactStore::open(&workspace, id)
+        .with_context(|| format!("打开作业失败: {id}（.jojo/assignments/{id}/ 不存在？）"))?;
+
+    // 1. 步骤来源
+    let steps: Vec<TeachStep> = match steps_file {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("读取步骤文件失败: {path}"))?;
+            parse_steps(&text)
+        }
+        None => {
+            // plan 优先，其次 analysis
+            let source = store
+                .latest("plan")
+                .or_else(|| store.latest("analysis"))
+                .map(|(_, text)| text);
+            match source {
+                Some(text) => parse_steps(&text),
+                None => Vec::new(),
+            }
+        }
+    };
+    if steps.is_empty() {
+        bail!(
+            "没有解析到步骤。用 --steps-file 指定 markdown 步骤文件（编号列表），\
+             或先 jojo run 跑出 plan/analysis 工件"
+        );
+    }
+
+    let mut progress = load_progress(&store);
+    if let Some(next) = progress.next_pending(steps.len()) {
+        println!("从第 {} 步继续（共 {} 步）。", next + 1, steps.len());
+    } else {
+        println!(
+            "全部 {} 步都已完成。重读请删除 teach-progress 工件。",
+            steps.len()
+        );
+        return Ok(());
+    }
+
+    // 2. 教学会话（真实后端；provider 走配置）
+    let provider = build_provider(cfg, 0)?;
+    let mut config = ComputerUseConfig::new(cfg.model_or_default())
+        .step_delay(std::time::Duration::from_millis(300));
+    if let Some(n) = max_demo_steps {
+        config = config.max_steps(n);
+    }
+    let session = TeachSession::with_real_backends(provider, config, Arc::new(CliTeachIO));
+
+    println!("手把手教学：agent 先演示，你跟做，然后确认。Ctrl+D 随时中断（进度已落盘）。");
+    match session.run(&mut store, &steps, &mut progress).await {
+        Ok(()) => {}
+        Err(TeachError::NoSteps) => bail!("没有可教的步骤"),
+        Err(e) => {
+            // 进度先落盘再报错（中断也不能丢）
+            save_progress(&mut store, &progress).ok();
+            return Err(e.into());
+        }
+    }
+    save_progress(&mut store, &progress)?;
+
+    let done = progress.completed.len();
+    println!("\n✅ 教学进度：{done}/{} 步已完成。", steps.len());
+    if done < steps.len() {
+        println!("继续：jojo teach {id}");
+    }
+    println!("回放：jojo teach replay {id}");
+    Ok(())
+}
+
+/// `jojo teach replay <id>`：打印教学记录 + 截图清单。
+pub async fn teach_replay(cfg: &Config, id: &str) -> Result<()> {
+    let _ = cfg;
+    let workspace = std::env::current_dir().context("取当前目录失败")?;
+    let store = ArtifactStore::open(&workspace, id)
+        .with_context(|| format!("打开作业失败: {id}（.jojo/assignments/{id}/ 不存在？）"))?;
+
+    let screenshots = store.list_screenshots();
+    println!("作业 {id} 的教学回放材料：");
+    println!("  截图 {} 张：", screenshots.len());
+    for path in &screenshots {
+        println!("    {}", path.display());
+    }
+
+    match store.latest(TEACH_RECORD_ARTIFACT) {
+        Some((artifact, text)) => {
+            println!("\n教学记录（{}）：\n", artifact.file_name());
+            print!("{text}");
+            if !text.ends_with('\n') {
+                println!();
+            }
+        }
+        None => {
+            println!("\n（还没有教学记录。jojo teach {id} 开始）");
+        }
+    }
+
+    match load_progress(&store).next_pending(usize::MAX) {
+        Some(_) => println!("\n进度：未完成全部步骤。"),
+        None => println!("\n进度：全部步骤已完成。"),
+    }
+    Ok(())
+}

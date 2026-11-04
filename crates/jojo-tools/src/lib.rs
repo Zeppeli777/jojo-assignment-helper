@@ -5,20 +5,34 @@
 //!   工具层转码、超时 kill、输出截断
 //! - `search`：ignore crate 内容搜索（尊重 .gitignore）
 //! - `web_fetch`：URL 抓取 + HTML 转文本（Q8）
+//! - `gui`：computer-use 工具集（M4：screenshot/mouse_click/type_text/key_press/ui_read，
+//!   `Permission::Gui` 第四权限级；后端 trait 化，测试走录制回放替身）
 //!
 //! 每个工具标注 Permission，由 jojo-kernel 的 ToolRegistry 按角色挂载子集；
 //! md & docx 导出随 mastery 模块（M3）落地。
 
+mod gui;
 mod patch;
 mod read;
 mod search;
 mod search_provider;
 mod shell;
+pub mod teach;
 mod util;
 mod web_fetch;
 mod web_search;
 mod write;
 
+pub use gui::session::{
+    ComputerUseConfig, ComputerUseSession, SessionError, StepRecord, StepSink,
+    VISION_SYSTEM_TEMPLATE, base64_encode,
+};
+pub use gui::testing::{RecordingInputBackend, ScriptedScreenCapture, StubUiReader};
+pub use gui::{
+    CapturedScreen, GuiAction, GuiError, InputBackend, KeyPressTool, MouseButton, MouseClickTool,
+    ScreenCapture, ScreenshotTool, TypeTextTool, UiNode, UiReadTool, UiReader,
+    default_input_backend, default_screen_capture, default_ui_reader, gui_tools, parse_action,
+};
 pub use patch::PatchTool;
 pub use read::ReadTool;
 pub use search::SearchTool;
@@ -27,6 +41,10 @@ pub use search_provider::{
     SearxNGProvider, WikipediaProvider, parse_ddg_html,
 };
 pub use shell::{ShellBackend, ShellTool};
+pub use teach::{
+    TEACH_PROGRESS_ARTIFACT, TEACH_RECORD_ARTIFACT, TeachError, TeachIO, TeachProgress,
+    TeachSession, TeachStep, load_progress, parse_steps, save_progress,
+};
 pub use util::{decode_shell_output, html_to_text, truncate_with_marker};
 pub use web_fetch::WebFetchTool;
 pub use web_search::WebSearchTool;

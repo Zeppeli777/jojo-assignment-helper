@@ -79,6 +79,11 @@ pub struct NodeDef {
     /// 节点完成后是否暂停等人工确认（Q9 节点卡点）。
     #[serde(default)]
     pub checkpoint: bool,
+    /// GUI 执行模式（M4-3）：节点 agent 额外挂载 computer-use 工具
+    /// （screenshot/mouse_click/type_text/key_press/ui_read），
+    /// 在实验软件里按步骤完成操作，全程截图留证。
+    #[serde(default)]
+    pub gui: bool,
     /// 审核打回时跳回的节点 id（reviewer 专用）。
     #[serde(default)]
     pub loop_to: Option<String>,

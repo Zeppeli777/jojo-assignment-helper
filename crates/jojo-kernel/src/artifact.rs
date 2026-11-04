@@ -365,6 +365,40 @@ impl ArtifactStore {
             artifact.path_in(&self.artifacts_dir()),
         )?)
     }
+
+    /// 截图目录（`artifacts/screenshots/`）。
+    pub fn screenshots_dir(&self) -> PathBuf {
+        self.artifacts_dir().join("screenshots")
+    }
+
+    /// 保存一张截图（PNG 字节）到 `artifacts/screenshots/NN-step.png`。
+    /// 序号 = 现存截图数 + 1（纯文件计数，重启无损）；返回落盘路径。
+    pub fn save_screenshot(&self, png: &[u8]) -> Result<PathBuf, ArtifactError> {
+        let dir = self.screenshots_dir();
+        std::fs::create_dir_all(&dir)?;
+        let existing = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+            .count();
+        let path = dir.join(format!("{:02}-step.png", existing + 1));
+        std::fs::write(&path, png)?;
+        Ok(path)
+    }
+
+    /// 全部截图（按文件名排序）。
+    pub fn list_screenshots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.screenshots_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|x| x == "png") {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
 }
 
 /// 解析 `NN-name[.vN].ext` 文件名（`tmp` 文件与杂项忽略）。
@@ -565,6 +599,23 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "不应残留 tmp 文件: {leftovers:?}");
+    }
+
+    #[test]
+    fn screenshots_saved_and_listed() {
+        let (_g, ws) = ws();
+        let store = ArtifactStore::init(&ws, "hw1", "t", "s").unwrap();
+        let p1 = store.save_screenshot(b"png-bytes-1").unwrap();
+        let p2 = store.save_screenshot(b"png-bytes-2").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "01-step.png");
+        assert_eq!(p2.file_name().unwrap(), "02-step.png");
+        assert!(p1.exists());
+        // 重启后序号延续（按现存文件数）
+        drop(store);
+        let reopened = ArtifactStore::open(&ws, "hw1").unwrap();
+        let p3 = reopened.save_screenshot(b"png-bytes-3").unwrap();
+        assert_eq!(p3.file_name().unwrap(), "03-step.png");
+        assert_eq!(reopened.list_screenshots().len(), 3);
     }
 
     #[test]

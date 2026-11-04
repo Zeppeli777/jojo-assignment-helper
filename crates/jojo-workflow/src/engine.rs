@@ -385,7 +385,18 @@ impl WorkflowEngine {
 
         // 4. 装配节点 agent（工具子集 + 审批网关 + 总线）
         let tool_names: Vec<&str> = node.tools.iter().map(String::as_str).collect();
-        let tools = self.registry.subset(&tool_names);
+        let mut tools = self.registry.subset(&tool_names);
+        // M4-3：GUI 执行模式——额外挂载 computer-use 工具（截图自动落 store）
+        if node.gui {
+            let gui = jojo_tools::gui_tools(
+                jojo_tools::default_screen_capture(),
+                jojo_tools::default_input_backend(),
+                jojo_tools::default_ui_reader(),
+                Some(self.store.screenshots_dir()),
+            );
+            tools.extend(gui);
+            tracing::info!(node = %node.id, "GUI 执行模式：已挂载 computer-use 工具");
+        }
         let agent = ReActAgent::builder(
             Arc::clone(&self.provider),
             ReActConfig::new(&self.config.model)

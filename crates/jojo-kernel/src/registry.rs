@@ -83,6 +83,13 @@ impl ToolRegistry {
         out
     }
 
+    /// 合并另一个注册表（同名覆盖；M4-3：GUI 节点追加 computer-use 工具）。
+    pub fn extend(&mut self, other: ToolRegistry) {
+        for (name, tool) in other.tools {
+            self.tools.insert(name, tool);
+        }
+    }
+
     /// 全表最高权限（无工具时为 `ReadOnly`）。
     pub fn max_permission(&self) -> Permission {
         self.tools
