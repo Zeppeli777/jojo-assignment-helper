@@ -155,6 +155,15 @@ async fn run_loop(
                         app.status = AppStatus::Idle;
                         app.dirty = true;
                     }
+                    Some(OutboundMsg::Reset) => {
+                        if let Some(task) = agent_task.take() {
+                            task.abort();
+                        }
+                        app.cancel_pending_approval();
+                        agent.reset().await;
+                        app.status = AppStatus::Idle;
+                        app.dirty = true;
+                    }
                     None => break,
                 }
             }

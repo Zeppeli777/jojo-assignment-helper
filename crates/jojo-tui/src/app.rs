@@ -74,6 +74,8 @@ pub enum OutboundMsg {
     Submit(String),
     /// 取消当前 agent 任务。
     Cancel,
+    /// 重置多轮对话历史。
+    Reset,
 }
 
 /// TUI 应用状态。
@@ -230,8 +232,16 @@ impl App {
                 if !self.input.trim().is_empty() {
                     let text = std::mem::take(&mut self.input);
                     self.cursor = 0;
-                    self.push_user(&text);
-                    let _ = outbound.send(OutboundMsg::Submit(text));
+                    if text.trim() == "/reset" {
+                        self.lines.clear();
+                        self.tools.clear();
+                        self.usage = Usage::default();
+                        self.push_system("会话历史已重置。".to_string());
+                        let _ = outbound.send(OutboundMsg::Reset);
+                    } else {
+                        self.push_user(&text);
+                        let _ = outbound.send(OutboundMsg::Submit(text));
+                    }
                 }
             }
             KeyCode::Backspace => {
@@ -309,6 +319,7 @@ impl App {
         }
         let decision = match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => Some(Decision::Approve),
+            KeyCode::Char('a') | KeyCode::Char('A') => Some(Decision::ApproveSession),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => Some(Decision::Deny),
             KeyCode::Char('e') | KeyCode::Char('E') => {
                 // 进入 edit 模式：缓冲预填原参数（美化 JSON）

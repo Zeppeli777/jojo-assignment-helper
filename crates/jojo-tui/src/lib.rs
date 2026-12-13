@@ -10,6 +10,7 @@
 pub mod app;
 mod approver;
 pub mod run;
+mod theme;
 mod ui;
 
 pub use app::{App, OutboundMsg, PendingApproval, Role, ToolCard, ToolStatus};
