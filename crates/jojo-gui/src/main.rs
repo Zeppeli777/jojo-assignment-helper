@@ -7,6 +7,7 @@ mod bridge;
 mod shot;
 #[cfg(test)]
 mod tests;
+mod theme;
 
 fn main() -> eframe::Result {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()

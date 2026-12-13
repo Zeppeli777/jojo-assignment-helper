@@ -134,3 +134,32 @@ fn shot_hook_is_disabled_by_default() {
     let hook = crate::shot::ShotHook::from_env();
     let _ = hook;
 }
+
+#[test]
+fn johnny_style_palettes_and_toggle() {
+    use crate::theme::{ThemeMode, Tone};
+    let light = ThemeMode::Light.palette();
+    let dark = ThemeMode::Dark.palette();
+    assert_eq!(ThemeMode::Light.toggle(), ThemeMode::Dark);
+    assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
+    // 暖纸白 vs 午夜靛蓝
+    assert_ne!(light.surface_page, dark.surface_page);
+    assert_eq!(
+        light.surface_page,
+        egui::Color32::from_rgb(0xFB, 0xF7, 0xEF)
+    );
+    assert_eq!(dark.surface_page, egui::Color32::from_rgb(0x0C, 0x15, 0x30));
+    // 各 Tone 颜色可生成
+    for tone in [
+        Tone::Blue,
+        Tone::Pink,
+        Tone::Gold,
+        Tone::Navy,
+        Tone::Ghost,
+        Tone::Success,
+        Tone::Error,
+    ] {
+        let (_fill, _stroke, _ink) = tone.colors(&light);
+        let (_fill, _stroke, _ink) = tone.colors(&dark);
+    }
+}

@@ -19,7 +19,9 @@ pub enum UiCommand {
     Submit(String),
     /// 取消进行中的任务。
     Cancel,
-    /// 重建 agent（配置变更后）。
+    /// 重置多轮对话历史。
+    Reset,
+    /// 重建 agent（重读 `jojo.toml` / 环境变量后重建）。
     Reconfigure,
 }
 
@@ -31,6 +33,8 @@ pub enum UiEvent {
     Approval(ApprovalPrompt),
     /// 一次对话结束（回到空闲）。
     TurnFinished { error: Option<String> },
+    /// 配置重载完成。
+    Reconfigured { provider: String, model: String },
     /// 提示信息。
     Notice(String),
 }
@@ -79,11 +83,15 @@ impl Bridge {
     pub fn cancel(&self) {
         self.send(UiCommand::Cancel);
     }
+
+    pub fn reset(&self) {
+        self.send(UiCommand::Reset);
+    }
 }
 
 /// 后台主循环：装配 agent → 跑对话 → 转发事件。
 async fn agent_loop(
-    host: Host,
+    mut host: Host,
     mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
     ui_tx: mpsc::UnboundedSender<UiEvent>,
     egui_ctx: egui::Context,
@@ -119,12 +127,27 @@ async fn agent_loop(
                         if let Some(task) = turn.take() { task.abort(); }
                         let _ = ui_tx.send(UiEvent::TurnFinished { error: None });
                     }
+                    Some(UiCommand::Reset) => {
+                        if let Some(task) = turn.take() { task.abort(); }
+                        agent.reset().await;
+                        let _ = ui_tx.send(UiEvent::TurnFinished { error: None });
+                        let _ = ui_tx.send(UiEvent::Notice("会话历史已重置".into()));
+                    }
                     Some(UiCommand::Reconfigure) => {
                         if let Some(task) = turn.take() { task.abort(); }
+                        let fresh_cfg = jojo_app::Config::load();
+                        host = Host::new(fresh_cfg, host.workspace().to_path_buf());
                         let (approver, new_rx) = ChannelApprover::channel();
                         approval_rx = new_rx;
                         match build_agent(&host, approver, &bus) {
-                            Ok(a) => { agent = Arc::new(a); let _ = ui_tx.send(UiEvent::Notice("已重建会话".into())); }
+                            Ok(a) => {
+                                agent = Arc::new(a);
+                                let _ = ui_tx.send(UiEvent::Reconfigured {
+                                    provider: host.provider_name().to_string(),
+                                    model: host.model(),
+                                });
+                                let _ = ui_tx.send(UiEvent::Notice("已重读配置并重建会话".into()));
+                            }
                             Err(e) => { let _ = ui_tx.send(UiEvent::Notice(format!("重建失败：{e}"))); }
                         }
                     }
