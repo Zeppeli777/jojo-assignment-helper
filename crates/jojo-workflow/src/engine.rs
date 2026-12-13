@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use jojo_kernel::ToolRegistry;
+use jojo_kernel::Vault;
 use jojo_kernel::approval::ApprovalGateway;
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_kernel::phase::Phase;
@@ -155,8 +156,8 @@ pub enum EngineError {
 enum NodeOutcome {
     /// 正常完成。
     Completed { text: String },
-    /// 审核打回（reviewer VERDICT: REVISE）。
-    NeedsRevision { reason: String },
+    /// 审核打回（reviewer VERDICT: REVISE）：保留完整评审意见落盘后再回跳修订。
+    NeedsRevision { text: String, reason: String },
 }
 
 /// WorkflowEngine。
@@ -166,6 +167,7 @@ pub struct WorkflowEngine {
     provider: Arc<dyn Provider>,
     registry: ToolRegistry,
     approval: ApprovalGateway,
+    vault: Option<Arc<Vault>>,
     ctx: Ctx,
     config: EngineConfig,
     goal_mode: bool,
@@ -182,6 +184,7 @@ impl std::fmt::Debug for WorkflowEngine {
             .field("assignment", &self.store.id())
             .field("phase", &self.store.phase())
             .field("goal_mode", &self.goal_mode)
+            .field("vault", &self.vault.is_some())
             .finish()
     }
 }
@@ -193,6 +196,7 @@ pub struct WorkflowEngineBuilder {
     provider: Arc<dyn Provider>,
     registry: ToolRegistry,
     approval: ApprovalGateway,
+    vault: Option<Arc<Vault>>,
     ctx: Ctx,
     config: EngineConfig,
     goal_mode: bool,
@@ -213,6 +217,7 @@ impl WorkflowEngine {
             provider,
             registry: ToolRegistry::new(),
             approval: ApprovalGateway::builder(Box::new(jojo_kernel::AutoApprove)).build(),
+            vault: None,
             ctx: Ctx::new("."),
             config,
             goal_mode: false,
@@ -267,40 +272,47 @@ impl WorkflowEngine {
             let node = self.definition.nodes[idx].clone();
             let outcome = self.run_node(&node).await?;
 
-            // 产出落盘 + 决定下一游标
-            let next_cursor = match outcome {
+            // 产出落盘 + 决定下一游标（落盘前展开 Profile 变量，绝不展开 Secret）
+            let (next_cursor, artifact, saved_text) = match outcome {
                 NodeOutcome::Completed { text } => {
                     if text.trim().is_empty() {
                         return Err(EngineError::EmptyOutput {
                             id: node.id.clone(),
                         });
                     }
-                    let artifact =
-                        self.store
-                            .save_artifact(node.main_output(), &node.output_ext, &text)?;
+                    let final_text = self.prepare_artifact_text(&node.id, &text);
+                    let artifact = self.store.save_artifact(
+                        node.main_output(),
+                        &node.output_ext,
+                        &final_text,
+                    )?;
                     tracing::info!(
                         node = %node.id,
                         artifact = %artifact.file_name(),
-                        chars = text.chars().count(),
+                        chars = final_text.chars().count(),
                         "节点完成，工件已落盘"
                     );
-
-                    // 卡点：完成后暂停等人工（goal 模式仅末节点保留）
-                    if node.checkpoint && self.checkpoint_applies(idx) {
-                        let summary = self.node_summary(&node, &artifact, &text);
-                        if !self.checkpoint_approver.confirm(&node, &summary).await {
-                            self.store.set_cursor(idx as u32 + 1)?;
-                            self.store.set_paused(true)?;
-                            return Ok(RunOutcome::Paused {
-                                node: node.id.clone(),
-                            });
-                        }
-                    }
-                    self.next_cursor_after_pass(idx, &node)
+                    (
+                        self.next_cursor_after_pass(idx, &node),
+                        artifact,
+                        final_text,
+                    )
                 }
-                NodeOutcome::NeedsRevision { reason } => {
-                    tracing::info!(node = %node.id, %reason, "审核打回");
-                    match &node.loop_to {
+                NodeOutcome::NeedsRevision { text, reason } => {
+                    // 打回也要先落盘 review 工件，否则 revise 读不到审稿意见！
+                    let final_text = self.prepare_artifact_text(&node.id, &text);
+                    let artifact = self.store.save_artifact(
+                        node.main_output(),
+                        &node.output_ext,
+                        &final_text,
+                    )?;
+                    tracing::info!(
+                        node = %node.id,
+                        artifact = %artifact.file_name(),
+                        %reason,
+                        "审核打回，意见已落盘"
+                    );
+                    let next = match &node.loop_to {
                         Some(target) => {
                             let revision = self.store.meta().revision;
                             let cap = node.max_revisions.unwrap_or(0);
@@ -321,9 +333,22 @@ impl WorkflowEngine {
                             }
                         }
                         None => idx as u32 + 1, // 无 loop_to 的 reviewer：继续
-                    }
+                    };
+                    (next, artifact, final_text)
                 }
             };
+
+            // 卡点：正常通过或打回耗尽退出流水线前，按需暂停等人工（goal 模式仅终检前保留）
+            if node.checkpoint && self.checkpoint_applies(next_cursor) {
+                let summary = self.node_summary(&node, &artifact, &saved_text);
+                if !self.checkpoint_approver.confirm(&node, &summary).await {
+                    self.store.set_cursor(next_cursor)?;
+                    self.store.set_paused(true)?;
+                    return Ok(RunOutcome::Paused {
+                        node: node.id.clone(),
+                    });
+                }
+            }
             self.store.set_cursor(next_cursor)?;
         }
     }
@@ -345,9 +370,9 @@ impl WorkflowEngine {
         }
     }
 
-    /// goal 模式下只保留末节点（归档终检）的卡点。
-    fn checkpoint_applies(&self, idx: usize) -> bool {
-        !self.goal_mode || self.definition.is_last(idx)
+    /// goal 模式下只保留「即将退出流水线归档前」的最后一次卡点（适配 review 跳过尾部 revise 的情况）。
+    fn checkpoint_applies(&self, next_cursor: u32) -> bool {
+        !self.goal_mode || (next_cursor as usize >= self.definition.nodes.len())
     }
 
     /// 执行单个节点：阶段推进 → 提示词 → agent → 判定。
@@ -371,19 +396,7 @@ impl WorkflowEngine {
             "开始节点"
         );
 
-        // 2. system prompt（自定义模板优先）
-        let system = self.build_system_prompt(node)?;
-
-        // 3. 输入材料 + 任务消息
-        let inputs_block = self.build_inputs_block(node);
-        let user_msg = format!(
-            "## 当前阶段：{}\n\n## 输入材料\n{}\n\n请以「{}」角色的身份执行任务，最终回复即成果全文。",
-            node.phase.as_str(),
-            inputs_block,
-            node.role.as_str(),
-        );
-
-        // 4. 装配节点 agent（工具子集 + 审批网关 + 总线）
+        // 1. 装配节点工具子集（先于 system prompt 渲染，确保包含 gui 工具）
         let tool_names: Vec<&str> = node.tools.iter().map(String::as_str).collect();
         let mut tools = self.registry.subset(&tool_names);
         // M4-3：GUI 执行模式——额外挂载 computer-use 工具（截图自动落 store）
@@ -397,19 +410,36 @@ impl WorkflowEngine {
             tools.extend(gui);
             tracing::info!(node = %node.id, "GUI 执行模式：已挂载 computer-use 工具");
         }
-        let agent = ReActAgent::builder(
-            Arc::clone(&self.provider),
-            ReActConfig::new(&self.config.model)
-                .system_prompt(system)
-                .max_steps(self.config.max_steps),
-        )
-        .tools(tools)
-        .approval(self.approval.clone())
-        .ctx(self.ctx.clone())
-        .bus(self.bus.clone())
-        .build();
 
-        // 5. 跑
+        // 2. system prompt（自定义模板按节点 id 独立注册，绝不泄漏到后续节点；不含 inputs_block）
+        let system = self.build_system_prompt(node, &tools)?;
+
+        // 3. 输入材料 + 任务消息（inputs 只放在 user_msg，避免 system+user 双份重复）
+        let inputs_block = self.build_inputs_block(node);
+        let user_msg = format!(
+            "## 当前阶段：{}\n\n## 输入材料\n{}\n\n请以「{}」角色执行任务，最终回复即成果全文。",
+            node.phase.as_str(),
+            inputs_block,
+            node.role.as_str(),
+        );
+
+        let mut react_cfg = ReActConfig::new(&self.config.model)
+            .system_prompt(system)
+            .max_steps(self.config.max_steps);
+        react_cfg.temperature = self.config.temperature;
+        react_cfg.max_tokens = self.config.max_tokens;
+
+        let mut agent_builder = ReActAgent::builder(Arc::clone(&self.provider), react_cfg)
+            .tools(tools)
+            .approval(self.approval.clone())
+            .ctx(self.ctx.clone())
+            .bus(self.bus.clone());
+        if let Some(vault) = &self.vault {
+            agent_builder = agent_builder.vault(Arc::clone(vault));
+        }
+        let agent = agent_builder.build();
+
+        // 4. 跑
         let started = Instant::now();
         let text = agent.run(&user_msg).await?;
         tracing::info!(
@@ -419,27 +449,32 @@ impl WorkflowEngine {
             "agent 回复完成"
         );
 
-        // 6. reviewer 判定
+        // 5. reviewer 判定
         if node.role == Role::Reviewer
             && let Some(reason) = self.extract_verdict(&text)
         {
-            return Ok(NodeOutcome::NeedsRevision { reason });
+            return Ok(NodeOutcome::NeedsRevision { text, reason });
         }
         Ok(NodeOutcome::Completed { text })
     }
 
-    fn build_system_prompt(&mut self, node: &NodeDef) -> Result<String, EngineError> {
-        // 自定义模板（每个节点渲染前注册，覆盖默认）
-        if let Some(path) = &node.prompt {
+    fn build_system_prompt(
+        &mut self,
+        node: &NodeDef,
+        tools: &ToolRegistry,
+    ) -> Result<String, EngineError> {
+        // 自定义模板按 `node:<id>` 注册，只影响本节点
+        let tpl_name = if let Some(path) = &node.prompt {
+            let key = format!("node:{}", node.id);
             self.renderer
-                .register_file(std::path::Path::new(path))
+                .register_file_as(&key, std::path::Path::new(path))
                 .map_err(|e| EngineError::Prompt(format!("节点 {} 自定义模板: {e}", node.id)))?;
-        }
-        let schemas = self
-            .registry
-            .subset(&node.tools.iter().map(String::as_str).collect::<Vec<_>>())
-            .schemas();
-        let tools: Vec<jojo_kernel::ToolBrief> = schemas
+            key
+        } else {
+            crate::prompts::NODE_TEMPLATE_NAME.to_string()
+        };
+        let tools: Vec<jojo_kernel::ToolBrief> = tools
+            .schemas()
             .into_iter()
             .map(|s| jojo_kernel::ToolBrief {
                 name: s.name,
@@ -453,18 +488,24 @@ impl WorkflowEngine {
         if self.config.disclaimer {
             extra_rules.push_str(&disclaimer_rule(true));
         }
+        if let Some(vault) = &self.vault {
+            if !extra_rules.is_empty() {
+                extra_rules.push('\n');
+            }
+            extra_rules.push_str(&vault.prompt_hint(true));
+        }
         let data = NodePromptData {
             role: node.role.as_str().to_string(),
             workspace: self.ctx.workspace_root.display().to_string(),
             phase: node.phase.as_str().to_string(),
             tools,
-            inputs_block: self.build_inputs_block(node),
+            inputs_block: String::new(),
             instruction: role_instruction(node.role).to_string(),
             extra_rules,
             output_name: node.main_output().to_string(),
         };
         self.renderer
-            .render(&data)
+            .render_named(&tpl_name, &data)
             .map_err(|e| EngineError::Prompt(format!("节点 {}: {e}", node.id)))
     }
 
@@ -481,10 +522,16 @@ impl WorkflowEngine {
             }
             match self.store.latest(name) {
                 Some((artifact, text)) => {
+                    // 下游节点（如 review/revise）回读已展开的工件前，先折回脱敏占位符，
+                    // 确保整条流水线 LLM 侧始终零明文。
+                    let safe_text = match &self.vault {
+                        Some(vault) => vault.redact_text(&text),
+                        None => text,
+                    };
                     block.push_str(&format!(
                         "### {name}（{}）\n{}\n\n",
                         artifact.file_name(),
-                        truncate_with_marker(&text, self.config.input_char_limit)
+                        truncate_with_marker(&safe_text, self.config.input_char_limit)
                     ));
                 }
                 None => {
@@ -497,6 +544,29 @@ impl WorkflowEngine {
         } else {
             block
         }
+    }
+
+    /// 工件落盘前展开 `Profile` 变量（`Secret` 严禁展开并打告警）。
+    fn prepare_artifact_text(&self, node_id: &str, text: &str) -> String {
+        let Some(vault) = &self.vault else {
+            return text.to_string();
+        };
+        let res = vault.hydrate_artifact_text(text);
+        if !res.blocked_secrets.is_empty() {
+            tracing::warn!(
+                node = %node_id,
+                secrets = ?res.blocked_secrets,
+                "工件包含 secret 级 Vault 占位符，已阻止展开以防明文落盘进 git"
+            );
+        }
+        if !res.unknown_keys.is_empty() {
+            tracing::warn!(
+                node = %node_id,
+                keys = ?res.unknown_keys,
+                "工件包含未知 Vault 占位符，已原样保留"
+            );
+        }
+        res.text
     }
 
     /// 卡点确认时展示的摘要（S1：工件清单 + 头部摘要）。
@@ -529,6 +599,11 @@ impl WorkflowEngineBuilder {
         self
     }
 
+    pub fn vault(mut self, vault: Arc<Vault>) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
     pub fn ctx(mut self, ctx: Ctx) -> Self {
         self.ctx = ctx;
         self
@@ -556,6 +631,7 @@ impl WorkflowEngineBuilder {
             provider: self.provider,
             registry: self.registry,
             approval: self.approval,
+            vault: self.vault,
             ctx: self.ctx,
             config: self.config,
             goal_mode: self.goal_mode,
@@ -1134,5 +1210,227 @@ VERDICT: PASS"
         assert_eq!(extract("没有判定行"), None);
         // 大小写敏感：协议要求大写
         assert_eq!(extract("verdict: pass"), None);
+    }
+
+    #[tokio::test]
+    async fn review_rejection_saves_review_artifact_and_revise_sees_it() {
+        let (_g, ws) = ws();
+        let store = ArtifactStore::init(&ws, "hw1", "作业", "任务内容").unwrap();
+        let seen_requests = Arc::new(std::sync::Mutex::new(Vec::<jojo_llm::ChatRequest>::new()));
+        struct RecordProvider {
+            seen: Arc<std::sync::Mutex<Vec<jojo_llm::ChatRequest>>>,
+            replies: std::sync::Mutex<std::collections::VecDeque<String>>,
+        }
+        #[async_trait]
+        impl Provider for RecordProvider {
+            fn name(&self) -> &str {
+                "rec"
+            }
+            async fn complete(
+                &self,
+                req: &jojo_llm::ChatRequest,
+            ) -> Result<jojo_llm::ChatResponse, jojo_llm::LlmError> {
+                self.seen.lock().unwrap().push(req.clone());
+                let text = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+                Ok(jojo_llm::ChatResponse {
+                    content: text,
+                    tool_calls: vec![],
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                })
+            }
+            async fn stream(
+                &self,
+                req: &jojo_llm::ChatRequest,
+            ) -> Result<jojo_llm::ChatStream, jojo_llm::LlmError> {
+                let r = self.complete(req).await?;
+                Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(jojo_llm::StreamEvent::Delta(r.content)),
+                    Ok(jojo_llm::StreamEvent::Done {
+                        finish_reason: Some("stop".into()),
+                    }),
+                ])))
+            }
+        }
+
+        let provider = Arc::new(RecordProvider {
+            seen: seen_requests.clone(),
+            replies: std::sync::Mutex::new(
+                [
+                    "初稿内容".to_string(),
+                    "需要补充实验数据\nVERDICT: REVISE: 缺实验数据".to_string(),
+                    "修订版二稿".to_string(),
+                    "已补充\nVERDICT: PASS".to_string(),
+                ]
+                .into(),
+            ),
+        });
+        let mut eng = WorkflowEngine::builder(
+            loop_def(),
+            store,
+            provider,
+            EngineConfig::new("m").max_steps(2),
+        )
+        .build();
+        let outcome = eng.run().await.unwrap();
+        assert_eq!(outcome, RunOutcome::Completed);
+
+        // 1. review 工件已落盘 2 版（打回一次 + 通过一次）
+        assert_eq!(eng.store().versions("review").len(), 2);
+        // 2. revise 节点的 user 消息收到了第一次的评审意见，且 system 消息未重复输入材料
+        let seen = seen_requests.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        let revise_sys = &seen[2].messages[0].content;
+        let revise_user = &seen[2].messages[1].content;
+        assert!(revise_user.contains("需要补充实验数据"));
+        assert!(!revise_sys.contains("需要补充实验数据"));
+        assert!(!revise_sys.contains("初稿内容"));
+    }
+
+    #[tokio::test]
+    async fn default_pipeline_runs_in_three_calls_with_goal_mode() {
+        let (_g, ws) = ws();
+        let store = ArtifactStore::init(&ws, "hw1", "作业", "证明勾股定理").unwrap();
+        let def = crate::default_definition().unwrap();
+        // goal 模式 + AutoDecline：跳过 plan 卡点，在 review（终检前）暂停
+        let provider = scripted(vec![
+            MockReply::Text("1. 列出直角三角形边长关系".into()),
+            MockReply::Text("# 证明\na^2+b^2=c^2".into()),
+            MockReply::Text("完整清晰\nVERDICT: PASS".into()),
+        ]);
+        let mut eng = engine(
+            def.clone(),
+            store,
+            provider.clone(),
+            true,
+            Arc::new(AutoDecline),
+        );
+        let outcome = eng.run().await.unwrap();
+        assert_eq!(
+            outcome,
+            RunOutcome::Paused {
+                node: "review".into()
+            }
+        );
+
+        // 确认归档后直接完成
+        let reopened = ArtifactStore::open(&ws, "hw1").unwrap();
+        let mut eng2 = engine(def, reopened, provider, true, Arc::new(AutoConfirm));
+        eng2.store_mut().set_paused(false).unwrap();
+        assert_eq!(eng2.run().await.unwrap(), RunOutcome::Completed);
+        assert_eq!(eng2.store().phase(), Phase::Archived);
+        assert!(eng2.store().latest("plan").is_some());
+        assert!(eng2.store().latest("report").is_some());
+        assert!(eng2.store().latest("review").is_some());
+    }
+
+    #[tokio::test]
+    async fn fast_pipeline_completes_in_one_call() {
+        let (_g, ws) = ws();
+        let store = ArtifactStore::init(&ws, "hw1", "作业", "快速解题").unwrap();
+        let def = crate::fast_definition().unwrap();
+        let provider = scripted(vec![MockReply::Text("# 最终报告\n答案是42".into())]);
+        let mut eng = engine(def, store, provider, true, Arc::new(AutoConfirm));
+        assert_eq!(eng.run().await.unwrap(), RunOutcome::Completed);
+        let (_, report) = eng.store().latest("report").unwrap();
+        assert_eq!(report, "# 最终报告\n答案是42");
+    }
+
+    #[tokio::test]
+    async fn vault_expands_profile_in_artifact_blocks_secret_and_redacts_for_reviewer() {
+        use jojo_kernel::VaultEntry;
+        use std::sync::Mutex;
+
+        let (_g, ws) = ws();
+        let store = ArtifactStore::init(&ws, "hw-vault", "实验报告", "写报告封面").unwrap();
+        let def = crate::default_definition().unwrap();
+
+        let vault = Arc::new(
+            Vault::in_memory([
+                VaultEntry::profile("student.name", "张小明").with_description("姓名"),
+                VaultEntry::profile("student.id", "2024001234").with_description("学号"),
+                VaultEntry::secret("site.oj.password", "NeverWriteToArtifact!99"),
+            ])
+            .unwrap(),
+        );
+
+        let seen_requests = Arc::new(Mutex::new(Vec::<jojo_llm::ChatRequest>::new()));
+        struct CapturingProvider {
+            seen: Arc<Mutex<Vec<jojo_llm::ChatRequest>>>,
+            replies: Mutex<std::collections::VecDeque<String>>,
+        }
+        #[async_trait]
+        impl Provider for CapturingProvider {
+            fn name(&self) -> &str {
+                "cap"
+            }
+            async fn complete(
+                &self,
+                req: &jojo_llm::ChatRequest,
+            ) -> Result<jojo_llm::ChatResponse, jojo_llm::LlmError> {
+                self.seen.lock().unwrap().push(req.clone());
+                let text = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+                Ok(jojo_llm::ChatResponse {
+                    content: text,
+                    tool_calls: vec![],
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                })
+            }
+            async fn stream(
+                &self,
+                req: &jojo_llm::ChatRequest,
+            ) -> Result<jojo_llm::ChatStream, jojo_llm::LlmError> {
+                let r = self.complete(req).await?;
+                Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(jojo_llm::StreamEvent::Delta(r.content)),
+                    Ok(jojo_llm::StreamEvent::Done {
+                        finish_reason: r.finish_reason,
+                    }),
+                ])))
+            }
+        }
+
+        let provider = Arc::new(CapturingProvider {
+            seen: seen_requests.clone(),
+            replies: Mutex::new(
+                [
+                    "1. 填写封面并完成实验".to_string(),
+                    "# 实验报告\n姓名：{{vault:student.name}}\n学号：{{vault:student.id}}\n误写密码：{{vault:site.oj.password}}".to_string(),
+                    "格式完整\nVERDICT: PASS".to_string(),
+                ]
+                .into(),
+            ),
+        });
+
+        let mut eng = WorkflowEngine::builder(def, store, provider, EngineConfig::new("m"))
+            .registry(jojo_tools::default_registry_with_vault(
+                jojo_tools::ShellBackend::GitBash,
+                vault.clone(),
+            ))
+            .vault(vault)
+            .goal_mode(true)
+            .checkpoint_approver(Arc::new(AutoConfirm))
+            .build();
+
+        assert_eq!(eng.run().await.unwrap(), RunOutcome::Completed);
+
+        // 1. 落盘的 report 工件自动展开了 profile，但绝不展开 secret
+        let (_, report) = eng.store().latest("report").unwrap();
+        assert!(report.contains("姓名：张小明"));
+        assert!(report.contains("学号：2024001234"));
+        assert!(report.contains("{{vault:site.oj.password}}"));
+        assert!(!report.contains("NeverWriteToArtifact!99"));
+
+        // 2. review 节点收到的输入已反向脱敏（LLM 全程不见真名/学号），且系统提示含豁免说明
+        let seen = seen_requests.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        let review_sys = &seen[2].messages[0].content;
+        let review_user = &seen[2].messages[1].content;
+        assert!(review_sys.contains("不属于未完成占位符"));
+        assert!(review_user.contains("{{vault:student.name}}"));
+        assert!(review_user.contains("{{vault:student.id}}"));
+        assert!(!review_user.contains("张小明"));
+        assert!(!review_user.contains("2024001234"));
     }
 }

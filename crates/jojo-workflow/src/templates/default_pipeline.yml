@@ -1,57 +1,35 @@
 name: default-assignment
 nodes:
-  - id: analyze
-    role: analyst
-    phase: analyzing
-    tools: [read, search]
-    inputs: [assignment]
-    outputs: [analysis]
-
   - id: plan
     role: planner
     phase: planning
-    tools: [read]
-    inputs: [analysis]
+    tools: [read, search, vault_list]
+    inputs: [assignment]
     outputs: [plan]
-    output_ext: json
-    checkpoint: true          # 卡在 plan 后（Q9 默认卡点）
+    output_ext: md
+    checkpoint: true          # 规划后确认
 
-  - id: gather
-    role: gatherer
-    phase: gathering
-    tools: [read, search, web_fetch, web_search]
-    inputs: [plan, analysis]
-    outputs: [materials]
-
-  - id: generate
+  - id: solve
     role: solver
     phase: generating
-    tools: [read, write, patch, shell]
-    inputs: [plan, materials, analysis]
-    outputs: [draft]
+    tools: [read, write, patch, shell, search, web_fetch, web_search, vault_list]
+    inputs: [assignment, plan]
+    outputs: [report]
 
   - id: review
     role: reviewer
     phase: reviewing
     tools: [read]
-    inputs: [draft]
+    inputs: [assignment, report]
     outputs: [review]
     loop_to: revise           # 打回跳 revise
-    max_revisions: 2
-    checkpoint: true          # 卡在 review 后（Q9 默认卡点）
+    max_revisions: 1
+    checkpoint: true          # 终检（goal 模式也保留）
 
   - id: revise
     role: solver
     phase: revising
-    tools: [read, write, patch, shell]
-    inputs: [draft, review]
-    outputs: [draft]
-    loop_to: review           # 改完回 review 复审
-
-  - id: archive
-    role: archivist
-    phase: awaiting_approval
-    tools: [read]
-    inputs: [draft, review, analysis, materials]
+    tools: [read, write, patch, shell, vault_list]
+    inputs: [assignment, report, review]
     outputs: [report]
-    checkpoint: true          # 归档终检（goal 模式也保留，S1）
+    loop_to: review           # 改完回 review 复审

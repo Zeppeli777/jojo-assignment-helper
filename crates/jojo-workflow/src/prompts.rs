@@ -34,29 +34,21 @@ pub fn role_instruction(role: crate::Role) -> &'static str {
     use crate::Role::*;
     match role {
         Analyst => {
-            "通读作业需求，产出结构化分析：涉及的知识点、约束条件、交付物清单、\
-                    潜在难点。不要开始解题，只输出分析。"
+            "通读作业需求，精炼产出分析：核心知识点、约束条件、交付物清单与难点。只做分析不解题。"
         }
         Planner => {
-            "基于分析结论，把作业拆解为可执行的任务计划：步骤顺序、每步的输入/产出、\
-                   验收标准。输出为 JSON（steps 数组，每步含 id/description/acceptance）。"
+            "直接根据「输入材料」用 Markdown 编号列表制定可执行计划（每步含目标、要点与验收标准）。仅当输入明确引用工作区文件时才用 read/search，否则不要探索目录，直接输出计划。"
         }
         Gatherer => {
-            "为解题收集资料：优先读工作区已有材料，不足时用 search / web_fetch / \
-                     web_search 检索。整理成「要点 + 来源 URL」清单，不要写成最终解答。"
+            "优先读工作区已有材料，不足时用 search / web_fetch / web_search 检索。整理「要点 + 来源 URL」清单。"
         }
         Solver => {
-            "根据计划与材料完成作业：写出完整、可直接提交的解答/代码/报告。\
-                   工作区里的中间产物用 write 工具落盘；最终成果作为你的回复文本。"
+            "直接根据「输入材料」产出完整、可直接提交的 Markdown 解答或报告；仅当题目要求写代码或需要实验验证时才调用 write/shell（合并为 1~2 次调用，勿拆过多小脚本或扫描无关文件）。"
         }
         Reviewer => {
-            "审核当前稿件。逐条检查：正确性、完整性、格式规范、引用是否齐全。\
-                     最后一行必须给出判定（格式见附加规则）。"
+            "对照原始需求审核当前成果：仅列具体缺陷（正确性/完整性/引用/格式），无问题则简述通过理由。最后一行必须给出 VERDICT 判定。"
         }
-        Archivist => {
-            "整理归档：基于全部工件写出最终报告（结论 + 关键过程 + 参考文献），\
-                      并指出工件清单里各文件的角色。"
-        }
+        Archivist => "汇总已有工件，整理出可直接提交的最终报告（结论 + 关键过程 + 参考文献）。",
     }
 }
 
@@ -99,18 +91,22 @@ impl NodePromptRenderer {
         Self { hb }
     }
 
-    /// 注册自定义模板（YAML 节点 `prompt:` 指向的 .hbs）。
-    pub fn register_file(&mut self, path: &std::path::Path) -> Result<(), PromptError> {
+    /// 按指定模板名注册自定义模板（避免某节点的自定义模板污染后续节点）。
+    pub fn register_file_as(
+        &mut self,
+        name: &str,
+        path: &std::path::Path,
+    ) -> Result<(), PromptError> {
         let template = std::fs::read_to_string(path)
             .map_err(|e| PromptError::Template(format!("读取 {} 失败: {e}", path.display())))?;
         self.hb
-            .register_template_string(NODE_TEMPLATE_NAME, &template)
+            .register_template_string(name, &template)
             .map_err(|e| PromptError::Template(e.to_string()))
     }
 
-    pub fn render(&self, data: &NodePromptData) -> Result<String, PromptError> {
+    pub fn render_named(&self, name: &str, data: &NodePromptData) -> Result<String, PromptError> {
         self.hb
-            .render(NODE_TEMPLATE_NAME, data)
+            .render(name, data)
             .map_err(|e| PromptError::Render(e.to_string()))
     }
 }
@@ -138,14 +134,17 @@ mod tests {
 
     #[test]
     fn renders_skeleton_with_data() {
-        let out = NodePromptRenderer::new().render(&data()).unwrap();
+        let out = NodePromptRenderer::new()
+            .render_named(NODE_TEMPLATE_NAME, &data())
+            .unwrap();
         assert!(out.contains("/ws"));
         assert!(out.contains("generating"));
-        assert!(out.contains("`read`"));
-        assert!(out.contains("读文件"));
-        assert!(out.contains("步骤一"));
+        assert!(out.contains("read"));
         assert!(out.contains("draft"));
         assert!(out.contains("solver"));
+        // system 模板不再重复 inputs_block 和冗长工具描述
+        assert!(!out.contains("步骤一"));
+        assert!(!out.contains("读文件"));
     }
 
     #[test]
@@ -181,7 +180,10 @@ mod tests {
         let path = dir.path().join("custom.hbs");
         std::fs::write(&path, "自定义角色 {{role}} 在 {{workspace}} 干活").unwrap();
         let mut r = NodePromptRenderer::new();
-        r.register_file(&path).unwrap();
-        assert_eq!(r.render(&data()).unwrap(), "自定义角色 solver 在 /ws 干活");
+        r.register_file_as(NODE_TEMPLATE_NAME, &path).unwrap();
+        assert_eq!(
+            r.render_named(NODE_TEMPLATE_NAME, &data()).unwrap(),
+            "自定义角色 solver 在 /ws 干活"
+        );
     }
 }

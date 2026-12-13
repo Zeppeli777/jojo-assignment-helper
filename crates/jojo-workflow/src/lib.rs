@@ -11,7 +11,9 @@ mod definition;
 mod engine;
 mod prompts;
 
-pub use default_pipeline::{DEFAULT_PIPELINE_YAML, default_definition};
+pub use default_pipeline::{
+    DEFAULT_PIPELINE_YAML, FAST_PIPELINE_YAML, default_definition, fast_definition,
+};
 pub use definition::{DefinitionError, NodeDef, Role, WorkflowDefinition};
 pub use engine::{
     AutoConfirm, AutoDecline, CheckpointApprover, EngineConfig, EngineError, RunOutcome,
