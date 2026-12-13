@@ -8,36 +8,12 @@
 
 use std::sync::Arc;
 
-use jojo_app::{AgentEvent, ApprovalPrompt, ChannelApprover, Host};
+use jojo_app::{ChannelApprover, Host};
 use jojo_kernel::react::EventBus;
 use tokio::sync::mpsc;
 
-/// UI 发给内核的命令。
-#[derive(Debug)]
-pub enum UiCommand {
-    /// 提交一轮对话。
-    Submit(String),
-    /// 取消进行中的任务。
-    Cancel,
-    /// 重置多轮对话历史。
-    Reset,
-    /// 重建 agent（重读 `jojo.toml` / 环境变量后重建）。
-    Reconfigure,
-}
-
-/// 内核发给 UI 的事件。
-pub enum UiEvent {
-    /// Agent 事件（流式 token / 工具卡片 / 审批广播 / 完成）。
-    Agent(AgentEvent),
-    /// 需要用户审批（带回执通道，UI 决定后 `reply.send`）。
-    Approval(ApprovalPrompt),
-    /// 一次对话结束（回到空闲）。
-    TurnFinished { error: Option<String> },
-    /// 配置重载完成。
-    Reconfigured { provider: String, model: String },
-    /// 提示信息。
-    Notice(String),
-}
+/// 与 TUI 共用的统一前后端协议（定义在 `jojo-app::session`）。
+pub use jojo_app::{SessionCommand as UiCommand, SessionEvent as UiEvent};
 
 /// 前端桥：持有命令发送端与事件接收端。
 pub struct Bridge {

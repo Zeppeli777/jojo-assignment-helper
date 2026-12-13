@@ -13,11 +13,17 @@ mod approval;
 mod config;
 mod host;
 mod provider;
+pub mod session;
 
 pub use approval::{ApprovalPrompt, ChannelApprover};
 pub use config::{Config, FileConfig, default_config_path};
 pub use host::{EngineOptions, Host, TeachOptions};
 pub use provider::build_provider;
+pub use session::{
+    ApprovalDialog, ChatLine, LineRole, SessionCommand, SessionEvent, SessionState, SessionStatus,
+    ToolCard, ToolStatus, format_approval_notice, format_decision_label, preview_output,
+    summarize_args,
+};
 
 // 前端常用的内核/工具类型再导出，避免每个前端重复写依赖路径。
 pub use jojo_kernel::approval::{ApprovalRequest, Approver, Decision};

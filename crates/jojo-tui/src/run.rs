@@ -129,12 +129,7 @@ async fn run_loop(
             // 审批请求（TuiApprover → UI）
             approval = approval_rx.recv() => {
                 if let Some(prompt) = approval {
-                    app.push_approval(PendingApproval {
-                        request: prompt.request,
-                        tx: prompt.reply,
-                        edit_buffer: None,
-                        edit_error: None,
-                    });
+                    app.push_approval(PendingApproval::from_prompt(prompt));
                 }
             }
             // 用户提交 / 取消
@@ -142,7 +137,7 @@ async fn run_loop(
                 match msg {
                     Some(OutboundMsg::Submit(text)) => {
                         spawn_agent_task(agent_task, bus, Arc::clone(agent), text);
-                        app.status = AppStatus::Thinking;
+                        app.session.status = AppStatus::Thinking;
                         app.dirty = true;
                     }
                     Some(OutboundMsg::Cancel) => {
@@ -152,7 +147,7 @@ async fn run_loop(
                         // 解除可能挂起的审批（oneshot 随 abort 失效，显式拒绝更干净）
                         app.cancel_pending_approval();
                         bus.publish(AgentEvent::Failed { error: "已取消".into() });
-                        app.status = AppStatus::Idle;
+                        app.session.status = AppStatus::Idle;
                         app.dirty = true;
                     }
                     Some(OutboundMsg::Reset) => {
@@ -161,9 +156,10 @@ async fn run_loop(
                         }
                         app.cancel_pending_approval();
                         agent.reset().await;
-                        app.status = AppStatus::Idle;
+                        app.session.status = AppStatus::Idle;
                         app.dirty = true;
                     }
+                    Some(OutboundMsg::Reconfigure) => {}
                     None => break,
                 }
             }

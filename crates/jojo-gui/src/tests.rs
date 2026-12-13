@@ -1,6 +1,6 @@
-//! GUI 纯逻辑测试（不需要开窗口）：会话归约 + 参数摘要 + 自动截图钩子默认关闭。
+//! GUI 纯逻辑测试（不需要开窗口）：共享会话归约 + 参数摘要 + 自动截图钩子默认关闭。
 
-use crate::app::{Conversation, LineRole, ToolStatus};
+use crate::app::{LineRole, ToolStatus, new_gui_session};
 
 use jojo_kernel::react::AgentEvent;
 use jojo_kernel::{Permission, ToolOutput};
@@ -14,11 +14,15 @@ fn call(id: &str, name: &str, args: &str) -> ToolCall {
     }
 }
 
+fn new_conv() -> jojo_app::SessionState {
+    new_gui_session("mock", "mock-model")
+}
+
 #[test]
 fn tokens_accumulate_into_one_assistant_line() {
-    let mut conv = Conversation::default();
-    assert!(conv.apply(&AgentEvent::Token("你".into())));
-    assert!(conv.apply(&AgentEvent::Token("好".into())));
+    let mut conv = new_conv();
+    assert!(conv.apply_agent_event(&AgentEvent::Token("你".into())));
+    assert!(conv.apply_agent_event(&AgentEvent::Token("好".into())));
     assert_eq!(conv.lines.len(), 1);
     assert_eq!(conv.lines[0].role, LineRole::Assistant);
     assert_eq!(conv.lines[0].text, "你好");
@@ -26,9 +30,9 @@ fn tokens_accumulate_into_one_assistant_line() {
 
 #[test]
 fn token_after_user_line_starts_new_assistant_line() {
-    let mut conv = Conversation::default();
+    let mut conv = new_conv();
     conv.push_user("问题");
-    conv.apply(&AgentEvent::Token("答案".into()));
+    conv.apply_agent_event(&AgentEvent::Token("答案".into()));
     assert_eq!(conv.lines.len(), 2);
     assert_eq!(conv.lines[0].role, LineRole::User);
     assert_eq!(conv.lines[1].role, LineRole::Assistant);
@@ -36,8 +40,8 @@ fn token_after_user_line_starts_new_assistant_line() {
 
 #[test]
 fn tool_lifecycle_updates_card() {
-    let mut conv = Conversation::default();
-    conv.apply(&AgentEvent::ToolStart {
+    let mut conv = new_conv();
+    conv.apply_agent_event(&AgentEvent::ToolStart {
         call: call("c1", "read", r#"{"path":"a.txt"}"#),
         permission: Permission::ReadOnly,
         needs_approval: false,
@@ -45,7 +49,7 @@ fn tool_lifecycle_updates_card() {
     assert_eq!(conv.tools.len(), 1);
     assert_eq!(conv.tools[0].status, ToolStatus::Running);
 
-    conv.apply(&AgentEvent::ToolEnd {
+    conv.apply_agent_event(&AgentEvent::ToolEnd {
         id: "c1".into(),
         name: "read".into(),
         output: ToolOutput::text("文件内容"),
@@ -58,13 +62,13 @@ fn tool_lifecycle_updates_card() {
 
 #[test]
 fn failed_tool_marks_card_error() {
-    let mut conv = Conversation::default();
-    conv.apply(&AgentEvent::ToolStart {
+    let mut conv = new_conv();
+    conv.apply_agent_event(&AgentEvent::ToolStart {
         call: call("c1", "shell", r#"{"command":"false"}"#),
         permission: Permission::Exec,
         needs_approval: true,
     });
-    conv.apply(&AgentEvent::ToolEnd {
+    conv.apply_agent_event(&AgentEvent::ToolEnd {
         id: "c1".into(),
         name: "shell".into(),
         output: ToolOutput::error("退出码 1"),
@@ -75,8 +79,8 @@ fn failed_tool_marks_card_error() {
 
 #[test]
 fn failed_event_adds_system_line() {
-    let mut conv = Conversation::default();
-    conv.apply(&AgentEvent::Failed {
+    let mut conv = new_conv();
+    conv.apply_agent_event(&AgentEvent::Failed {
         error: "超时".into(),
     });
     assert_eq!(conv.lines.len(), 1);
@@ -86,9 +90,9 @@ fn failed_event_adds_system_line() {
 
 #[test]
 fn clear_tools_resets_cards_but_keeps_lines() {
-    let mut conv = Conversation::default();
+    let mut conv = new_conv();
     conv.push_user("hi");
-    conv.apply(&AgentEvent::ToolStart {
+    conv.apply_agent_event(&AgentEvent::ToolStart {
         call: call("c1", "read", "{}"),
         permission: Permission::ReadOnly,
         needs_approval: false,
@@ -100,13 +104,13 @@ fn clear_tools_resets_cards_but_keeps_lines() {
 
 #[test]
 fn tool_output_preview_is_truncated() {
-    let mut conv = Conversation::default();
-    conv.apply(&AgentEvent::ToolStart {
+    let mut conv = new_conv();
+    conv.apply_agent_event(&AgentEvent::ToolStart {
         call: call("c1", "read", "{}"),
         permission: Permission::ReadOnly,
         needs_approval: false,
     });
-    conv.apply(&AgentEvent::ToolEnd {
+    conv.apply_agent_event(&AgentEvent::ToolEnd {
         id: "c1".into(),
         name: "read".into(),
         output: ToolOutput::text("x".repeat(1000)),

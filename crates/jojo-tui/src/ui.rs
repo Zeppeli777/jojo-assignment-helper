@@ -35,7 +35,7 @@ pub fn render(f: &mut Frame, app: &App) {
     render_input(f, chunks[2], app);
     render_status(f, chunks[3], app);
 
-    if app.pending_approval.is_some() {
+    if app.session.pending_approval.is_some() {
         render_approval_dialog(f, app);
     }
 }
@@ -70,7 +70,7 @@ fn render_header(f: &mut Frame, area: Rect) {
 
 fn render_session(f: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
-    for line in &app.lines {
+    for line in &app.session.lines {
         match line.role {
             Role::User => {
                 lines.push(Line::from(vec![
@@ -111,7 +111,7 @@ fn render_session(f: &mut Frame, area: Rect, app: &App) {
     }
 
     // 工具调用卡片（带左侧强调竖条）
-    for card in &app.tools {
+    for card in &app.session.tools {
         let (icon, color) = match card.status {
             ToolStatus::Running => ("⏳", HORSESHOE_GOLD),
             ToolStatus::Ok => ("✓", STATUS_SUCCESS),
@@ -134,7 +134,7 @@ fn render_session(f: &mut Frame, area: Rect, app: &App) {
             },
         ]));
         if !card.output.is_empty() {
-            let preview: String = card.output.chars().take(200).collect();
+            let preview = card.output_preview(200);
             lines.push(Line::from(vec![
                 Span::styled("  ┃   ", Style::default().fg(color)),
                 Span::styled(preview, Style::default().fg(INK_SECONDARY)),
@@ -199,17 +199,18 @@ fn render_input(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_status(f: &mut Frame, area: Rect, app: &App) {
-    let (status, status_color) = match app.status {
+    let (status, status_color) = match app.session.status {
         AppStatus::Idle => (" ● 空闲 ", STATUS_SUCCESS),
         AppStatus::Thinking => (" ⟳ 思考中… ", HORSESHOE_GOLD),
         AppStatus::RunningTools => (" ⚙ 执行工具… ", TRACK_BLUE),
     };
-    let approval = if app.pending_approval.is_some() {
+    let approval = if app.session.pending_approval.is_some() {
         " ｜ ★ 等待审批（y 批准 / a 本次放行 / n 拒绝 / e 编辑）"
     } else {
         ""
     };
     let notice = app
+        .session
         .notice
         .as_deref()
         .map(|n| format!(" ｜ {n}"))
@@ -223,7 +224,7 @@ fn render_status(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" ｜ {}", app.usage.format_compact()),
+            format!(" ｜ {}", app.session.usage.format_compact()),
             Style::default().fg(HORSESHOE_GOLD),
         ),
         Span::styled(
@@ -239,9 +240,10 @@ fn render_status(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn render_approval_dialog(f: &mut Frame, app: &App) {
-    let Some(pending) = &app.pending_approval else {
+    let Some(pending) = &app.session.pending_approval else {
         return;
     };
+    let request = pending.request();
     let area = centered_rect(72, 44, f.area());
     f.render_widget(Clear, area);
 
@@ -250,14 +252,11 @@ fn render_approval_dialog(f: &mut Frame, app: &App) {
             Line::from(vec![
                 Span::styled("工具: ", Style::default().fg(INK_SECONDARY)),
                 Span::styled(
-                    pending.request.tool.clone(),
+                    request.tool.clone(),
                     Style::default().fg(TRACK_BLUE).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled("  目标: ", Style::default().fg(INK_SECONDARY)),
-                Span::styled(
-                    pending.request.target.clone(),
-                    Style::default().fg(HORSESHOE_GOLD),
-                ),
+                Span::styled(request.target.clone(), Style::default().fg(HORSESHOE_GOLD)),
             ]),
             Line::raw(""),
             Line::from(Span::styled(
@@ -283,19 +282,16 @@ fn render_approval_dialog(f: &mut Frame, app: &App) {
             Line::from(vec![
                 Span::styled("工具: ", Style::default().fg(INK_SECONDARY)),
                 Span::styled(
-                    pending.request.tool.clone(),
+                    request.tool.clone(),
                     Style::default().fg(TRACK_BLUE).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled("   权限: ", Style::default().fg(INK_SECONDARY)),
-                Span::styled(
-                    pending.request.permission.as_str(),
-                    Style::default().fg(STAR_PINK),
-                ),
+                Span::styled(request.permission.as_str(), Style::default().fg(STAR_PINK)),
             ]),
             Line::from(vec![
                 Span::styled("目标: ", Style::default().fg(INK_SECONDARY)),
                 Span::styled(
-                    pending.request.target.clone(),
+                    request.target.clone(),
                     Style::default()
                         .fg(HORSESHOE_GOLD)
                         .add_modifier(Modifier::BOLD),
@@ -303,10 +299,7 @@ fn render_approval_dialog(f: &mut Frame, app: &App) {
             ]),
             Line::raw(""),
             Line::from(Span::styled("参数:", Style::default().fg(INK_SECONDARY))),
-            Line::styled(
-                pending.request.args.to_string(),
-                Style::default().fg(INK_PRIMARY),
-            ),
+            Line::styled(request.args.to_string(), Style::default().fg(INK_PRIMARY)),
             Line::raw(""),
             Line::from(vec![
                 Span::styled(
@@ -444,17 +437,15 @@ mod tests {
         assert!(active.contains("cached=64"));
 
         let (tx, _rx) = tokio::sync::oneshot::channel();
-        app.push_approval(crate::app::PendingApproval {
-            request: ApprovalRequest {
+        app.push_approval(crate::app::PendingApproval::new(
+            ApprovalRequest {
                 tool: "shell".into(),
                 target: "echo hi".into(),
                 permission: jojo_kernel::Permission::Exec,
                 args: serde_json::json!({"command": "echo hi"}),
             },
             tx,
-            edit_buffer: None,
-            edit_error: None,
-        });
+        ));
         let modal = render_to_string(&app);
         assert!(modal.contains("审批请求"));
         assert!(modal.contains("本次放行"));

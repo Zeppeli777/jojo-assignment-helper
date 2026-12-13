@@ -8,6 +8,7 @@ mod shot;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod views;
 
 fn main() -> eframe::Result {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -36,16 +37,8 @@ fn main() -> eframe::Result {
     )
 }
 
-/// 工具参数摘要（单行、截断），工具卡片用。
+/// 工具参数摘要（单行、截断；委托给 `jojo-app::summarize_args`）。
+#[cfg(test)]
 pub(crate) fn summarize_args(args: &str) -> String {
-    let compact: String = args
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .take(100)
-        .collect();
-    if args.chars().count() > 100 {
-        format!("{compact}…")
-    } else {
-        compact
-    }
+    jojo_app::summarize_args(args, 100)
 }
