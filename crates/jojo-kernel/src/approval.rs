@@ -9,6 +9,7 @@
 //! 匹配语义：白名单/黑名单都是 glob，`*` 允许跨越 `/`（`require_literal_
 //! separator = false`），大小写不敏感——黑名单宁可多拦。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +26,8 @@ use crate::tool::Permission;
 pub enum Decision {
     /// 批准（按原参数执行）。
     Approve,
+    /// 本次会话放行此类工具（后续同名工具自动放行，但仍受永不放行黑名单约束）。
+    ApproveSession,
     /// 拒绝（工具不执行，结果以错误形式回喂 LLM）。
     Deny,
     /// 用户编辑参数后批准（TUI/CLI 的 edit 模式）：携带编辑后的参数 JSON。
@@ -32,9 +35,9 @@ pub enum Decision {
 }
 
 impl Decision {
-    /// 是否放行（Approve / Edit 都放行）。
+    /// 是否放行（Approve / ApproveSession / Edit 都放行）。
     pub fn is_approved(&self) -> bool {
-        matches!(self, Self::Approve | Self::Edit(_))
+        matches!(self, Self::Approve | Self::ApproveSession | Self::Edit(_))
     }
 }
 
@@ -207,6 +210,8 @@ struct GatewayInner {
     audit: AuditLog,
     /// 用户选择「本次会话内放行同类目标」后记忆的模式。
     session_allowed: Mutex<Vec<Pattern>>,
+    /// 用户选择「本次会话放行此类工具」后记忆的工具名。
+    session_allowed_tools: Mutex<HashSet<String>>,
     /// 可选事件广播（TUI 展示审批动态；与 ReActAgent 的 EventBus 同源）。
     events: Option<tokio::sync::broadcast::Sender<crate::react::AgentEvent>>,
 }
@@ -253,6 +258,15 @@ impl ApprovalGateway {
         &self.inner.audit
     }
 
+    /// 记忆「本次会话放行该工具名」（仍受永不放行黑名单约束）。
+    pub fn allow_session_tool(&self, tool: &str) {
+        self.inner
+            .session_allowed_tools
+            .lock()
+            .expect("session_tools 锁中毒")
+            .insert(tool.to_string());
+    }
+
     /// 核心判定。返回决定并写审计；不 panic。
     ///
     /// 优先级：永不放行清单 > 本会话记忆 > 白名单 > 人工审批。
@@ -262,6 +276,22 @@ impl ApprovalGateway {
         target: &str,
         permission: Permission,
         args: Value,
+    ) -> Decision {
+        self.check_with_options(tool, target, permission, args, false)
+            .await
+    }
+
+    /// 带选项的核心判定。
+    ///
+    /// 当 `force_prompt = true`（例如参数包含 Vault `Secret` 敏感凭证注入）时，
+    /// 跳过本会话放行记忆与白名单，在通过「永不放行」硬黑名单后直接送入审批器。
+    pub async fn check_with_options(
+        &self,
+        tool: &str,
+        target: &str,
+        permission: Permission,
+        args: Value,
+        force_prompt: bool,
     ) -> Decision {
         let request = ApprovalRequest {
             tool: tool.to_string(),
@@ -275,22 +305,39 @@ impl ApprovalGateway {
             self.decide(&request, &Decision::Deny, "never_list");
             return Decision::Deny;
         }
-        // 2. 本会话已放行的同类目标
-        {
-            let session = self.inner.session_allowed.lock().expect("session 锁中毒");
-            if matches_any(&session, target) {
-                drop(session);
-                self.decide(&request, &Decision::Approve, "session");
+        if !force_prompt {
+            // 2. 本会话已放行的工具名或同类目标
+            {
+                let tools = self
+                    .inner
+                    .session_allowed_tools
+                    .lock()
+                    .expect("session_tools 锁中毒");
+                if tools.contains(tool) {
+                    drop(tools);
+                    self.decide(&request, &Decision::Approve, "session");
+                    return Decision::Approve;
+                }
+                drop(tools);
+
+                let session = self.inner.session_allowed.lock().expect("session 锁中毒");
+                if matches_any(&session, target) {
+                    drop(session);
+                    self.decide(&request, &Decision::Approve, "session");
+                    return Decision::Approve;
+                }
+            }
+            // 3. 白名单自动放行
+            if matches_any(&self.inner.whitelist, target) {
+                self.decide(&request, &Decision::Approve, "whitelist");
                 return Decision::Approve;
             }
         }
-        // 3. 白名单自动放行
-        if matches_any(&self.inner.whitelist, target) {
-            self.decide(&request, &Decision::Approve, "whitelist");
-            return Decision::Approve;
-        }
         // 4. 人工审批
         let decision = self.inner.approver.request(&request).await;
+        if !force_prompt && matches!(decision, Decision::ApproveSession) {
+            self.allow_session_tool(tool);
+        }
         self.decide(&request, &decision, "user");
         decision
     }
@@ -361,6 +408,7 @@ impl ApprovalGatewayBuilder {
                 approver: self.approver,
                 audit: self.audit,
                 session_allowed: Mutex::new(Vec::new()),
+                session_allowed_tools: Mutex::new(HashSet::new()),
                 events: self.events,
             }),
         }
@@ -476,5 +524,83 @@ mod tests {
         assert_eq!(line.tool, "write");
         assert_eq!(line.decision, Decision::Approve);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn approve_session_remembers_tool_but_never_allow_still_blocks() {
+        struct SessionThenDeny(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl Approver for SessionThenDeny {
+            async fn request(&self, _req: &ApprovalRequest) -> Decision {
+                let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    Decision::ApproveSession
+                } else {
+                    Decision::Deny
+                }
+            }
+        }
+
+        let g = gateway(Box::new(SessionThenDeny(
+            std::sync::atomic::AtomicUsize::new(0),
+        )));
+        // 第一次人工返回 ApproveSession
+        let d1 = g
+            .check("shell", "echo 1", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(d1, Decision::ApproveSession);
+        assert!(d1.is_approved());
+
+        // 第二次同工具名自动放行（不再问 approver），source = "session"
+        let d2 = g
+            .check("shell", "echo 2", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(d2, Decision::Approve);
+        assert_eq!(g.audit().entries()[1].source, "session");
+
+        // 其他工具未放行，仍然会问 approver 并被拒
+        let d3 = g.check("write", "a.md", Permission::Write, json!({})).await;
+        assert_eq!(d3, Decision::Deny);
+
+        // 即使 shell 已会话放行，危险命令仍被 never_allow 硬拦
+        let d4 = g
+            .check("shell", "rm -rf /tmp/x", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(d4, Decision::Deny);
+        assert_eq!(g.audit().entries()[3].source, "never_list");
+    }
+
+    #[tokio::test]
+    async fn force_prompt_bypasses_session_and_whitelist_for_secrets() {
+        let g = ApprovalGateway::builder(Box::new(AutoDeny))
+            .whitelist(&["**"])
+            .build();
+        g.allow_session_tool("shell");
+
+        // 普通调用走 session 放行
+        let normal = g
+            .check("shell", "echo hi", Permission::Exec, json!({}))
+            .await;
+        assert_eq!(normal, Decision::Approve);
+
+        // force_prompt = true（含 Secret 注入）绕过 session 与 whitelist，触发审批器（AutoDeny → Deny）
+        let secret_call = g
+            .check_with_options(
+                "shell",
+                "curl ... [注入敏感变量: site.oj.password]",
+                Permission::Exec,
+                json!({}),
+                true,
+            )
+            .await;
+        assert_eq!(secret_call, Decision::Deny);
+        assert_eq!(g.audit().entries()[1].source, "user");
+
+        // 黑名单依然优先硬拦
+        let dangerous = g
+            .check_with_options("shell", "rm -rf /tmp/a", Permission::Exec, json!({}), true)
+            .await;
+        assert_eq!(dangerous, Decision::Deny);
+        assert_eq!(g.audit().entries()[2].source, "never_list");
     }
 }

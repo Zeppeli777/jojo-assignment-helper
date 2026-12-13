@@ -22,6 +22,7 @@ pub mod prompt;
 pub mod react;
 pub mod registry;
 pub mod tool;
+pub mod vault;
 
 pub use approval::{
     ApprovalGateway, ApprovalRequest, Approver, AuditEntry, AuditLog, AutoApprove, AutoDeny,
@@ -34,7 +35,7 @@ pub use artifact::{
 pub use phase::{IllegalPhaseTransition, Phase, PhaseEvent};
 pub use prompt::{
     DEFAULT_REACT_TEMPLATE, PromptError, PromptRenderer, REACT_TEMPLATE_NAME, ReactPromptData,
-    ToolBrief, build_react_system_prompt,
+    ToolBrief, build_react_system_prompt, build_react_system_prompt_with_vault,
 };
 pub use react::{
     AgentEvent, EventBus, InvalidTransition, MicroState, ReActAgent, ReActConfig, ReactError,
@@ -42,3 +43,9 @@ pub use react::{
 };
 pub use registry::ToolRegistry;
 pub use tool::{Ctx, Permission, Tool, ToolError, ToolOutput, ToolSchema, schema_for, schema_of};
+pub use vault::{
+    ArtifactHydration, EnvOrOsKeyringProvider, HydrateChannel, InspectionReport, MasterKey,
+    MasterKeyProvider, MemoryKeyProvider, Sensitivity, VAULT_KEY_ENV, VAULT_PATH_ENV, Vault,
+    VaultEntry, VaultEntryMeta, VaultError, VaultHealth, VaultPolicyError, default_vault_path,
+    domain_matches, extract_domain, format_placeholder, mask_value, validate_key,
+};

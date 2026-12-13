@@ -68,8 +68,15 @@ impl ToolSchema {
 }
 
 /// 从类型派生 JSON Schema（配合 `#[derive(schemars::JsonSchema)]` 的参数结构体）。
+/// 去掉 `$schema` 和顶层 `title`，减少每次请求的工具定义 token 开销。
 pub fn schema_for<T: schemars::JsonSchema>() -> Value {
-    serde_json::to_value(schemars::schema_for!(T)).expect("schemars Schema 序列化为 Value 不应失败")
+    let mut val = serde_json::to_value(schemars::schema_for!(T))
+        .expect("schemars Schema 序列化为 Value 不应失败");
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("$schema");
+        obj.remove("title");
+    }
+    val
 }
 
 /// 工具执行结果。`is_error` 区分「正常输出」与「失败/拒绝」。
@@ -274,6 +281,8 @@ mod tests {
         }
         let schema = schema_for::<Args>();
         assert_eq!(schema["type"], "object");
+        assert!(schema.get("$schema").is_none(), "应去掉冗余 $schema");
+        assert!(schema.get("title").is_none(), "应去掉冗余顶层 title");
         let props = schema["properties"].as_object().unwrap();
         assert!(props.contains_key("path"));
         assert!(props.contains_key("limit"));

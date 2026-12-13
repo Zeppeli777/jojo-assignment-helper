@@ -332,6 +332,36 @@ impl ArtifactStore {
         Ok(artifact)
     }
 
+    /// 覆盖写一个工件（保持 `version = 1` 原地原子更新，不膨胀 `.v2/.v3` 文件）。
+    /// 适合教学进度、对话记录等频繁刷新的状态性工件。
+    pub fn upsert_artifact(
+        &mut self,
+        name: &str,
+        ext: &str,
+        content: &str,
+    ) -> Result<ArtifactRef, ArtifactError> {
+        let artifacts_dir = self.artifacts_dir();
+        std::fs::create_dir_all(&artifacts_dir)?;
+
+        let seq = match self.meta.artifact_seq.get(name) {
+            Some(s) => *s,
+            None => {
+                let next = self.meta.artifact_seq.values().copied().max().unwrap_or(0) + 1;
+                self.meta.artifact_seq.insert(name.to_string(), next);
+                next
+            }
+        };
+        let artifact = ArtifactRef {
+            seq,
+            name: name.to_string(),
+            ext: ext.to_string(),
+            version: 1,
+        };
+        atomic_write(&artifact.path_in(&artifacts_dir), content)?;
+        self.flush_meta()?;
+        Ok(artifact)
+    }
+
     /// 全部工件（按序号排序）。
     pub fn list(&self) -> Vec<ArtifactRef> {
         let mut refs = Vec::new();
@@ -633,5 +663,18 @@ mod tests {
         assert!(parse_artifact_file_name("01-analysis.md.tmp").is_none());
         assert!(parse_artifact_file_name("README.md").is_none());
         assert!(parse_artifact_file_name("audit.log").is_none());
+    }
+
+    #[test]
+    fn upsert_artifact_overwrites_in_place_without_version_bloat() {
+        let (_g, ws) = ws();
+        let mut store = ArtifactStore::init(&ws, "hw1", "t", "s").unwrap();
+        let a1 = store.upsert_artifact("progress", "json", "v1").unwrap();
+        let a2 = store.upsert_artifact("progress", "json", "v2").unwrap();
+        assert_eq!(a1.file_name(), "01-progress.json");
+        assert_eq!(a2.file_name(), "01-progress.json");
+        assert_eq!(store.versions("progress").len(), 1);
+        let (_, content) = store.latest("progress").unwrap();
+        assert_eq!(content, "v2");
     }
 }

@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::approval::default_never_allow;
 use crate::registry::ToolRegistry;
 use crate::tool::ToolSchema;
+use crate::vault::Vault;
 
 /// 默认 ReAct system prompt 模板。
 pub const DEFAULT_REACT_TEMPLATE: &str = include_str!("templates/react_system.hbs");
@@ -41,6 +42,8 @@ pub struct ReactPromptData {
     /// 永不放行清单（原样展示给 LLM，告知红线存在）。
     pub never_allow: Vec<String>,
     pub max_steps: usize,
+    /// 可选 Vault 脱敏变量使用指引与元数据索引（绝不含明文）。
+    pub vault_hint: String,
 }
 
 impl ReactPromptData {
@@ -61,7 +64,13 @@ impl ReactPromptData {
                 .map(String::from)
                 .collect(),
             max_steps,
+            vault_hint: String::new(),
         }
+    }
+
+    pub fn with_vault_hint(mut self, hint: impl Into<String>) -> Self {
+        self.vault_hint = hint.into();
+        self
     }
 }
 
@@ -129,6 +138,18 @@ pub fn build_react_system_prompt(
     PromptRenderer::new().render_react(&data)
 }
 
+/// 便捷函数：从注册表 + Vault 产出带脱敏变量指引的 system prompt（绝不含明文）。
+pub fn build_react_system_prompt_with_vault(
+    registry: &ToolRegistry,
+    workspace: &str,
+    max_steps: usize,
+    vault: &Vault,
+) -> Result<String, PromptError> {
+    let data = ReactPromptData::from_registry(registry, workspace, max_steps)
+        .with_vault_hint(vault.prompt_hint(false));
+    PromptRenderer::new().render_react(&data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,9 +192,10 @@ mod tests {
         let prompt = build_react_system_prompt(&registry(), "/ws", 12).unwrap();
         assert!(prompt.contains("/ws"));
         assert!(prompt.contains("read"));
-        assert!(prompt.contains("读取工作区文件"));
-        assert!(prompt.contains("rm -rf"));
         assert!(prompt.contains("12"));
+        // 精简模板不重复工具描述和完整黑名单，省 token
+        assert!(!prompt.contains("读取工作区文件"));
+        assert!(!prompt.contains("rm -rf"));
     }
 
     #[test]
