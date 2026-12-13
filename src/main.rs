@@ -8,6 +8,7 @@
 
 mod mastery_cli;
 mod teach_cli;
+mod vault_cli;
 mod workflow_cli;
 
 use std::io::{BufRead, Write};
@@ -16,16 +17,14 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use clap::{Parser, Subcommand};
 use futures::StreamExt;
-use jojo_kernel::approval::{ApprovalGateway, ApprovalRequest, Approver, AuditLog, Decision};
+use jojo_kernel::approval::{ApprovalRequest, Approver, Decision};
 use jojo_kernel::react::{AgentEvent, EventBus, ReActAgent, ReActConfig};
-use jojo_kernel::tool::Ctx;
-use jojo_kernel::{ToolRegistry, build_react_system_prompt};
 use jojo_llm::{ChatRequest, Message, Provider, StreamEvent, Usage};
-use jojo_tools::default_registry;
 use tracing::info;
 
 use crate::mastery_cli::mastery_start;
 use crate::teach_cli::{teach, teach_replay};
+use crate::vault_cli::{VaultCmd, vault_cmd};
 use crate::workflow_cli::{artifacts_cmd, resume_workflow, run_workflow};
 use jojo_app::{Config, Host, build_provider};
 
@@ -42,15 +41,47 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 交互式对话 REPL（流式输出）
-    Chat {
-        /// LLM 后端：mock（离线演示/测试）或 openai（任何 OpenAI 兼容端点）
+    /// 单次问答（默认启用工具 + 流式输出，用完即走）
+    Ask {
+        /// 要问或要做的任务
+        #[arg(required = true)]
+        prompt: Vec<String>,
+        /// LLM 后端：mock | magpie | openai
         #[arg(long)]
         provider: Option<String>,
-        /// 模型名（openai 后端默认 gpt-4o-mini）
+        /// 模型名
         #[arg(long)]
         model: Option<String>,
-        /// OpenAI 兼容 base_url，如 https://api.deepseek.com/v1
+        /// OpenAI 兼容 base_url
+        #[arg(long)]
+        base_url: Option<String>,
+        /// system prompt
+        #[arg(long)]
+        system: Option<String>,
+        #[arg(long)]
+        max_tokens: Option<u32>,
+        #[arg(long)]
+        temperature: Option<f32>,
+        /// 关闭工具，仅纯对话
+        #[arg(long)]
+        no_tools: bool,
+        /// 自动放行非只读工具（黑名单仍硬拦）
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// shell 工具后端：git-bash（默认）| powershell
+        #[arg(long)]
+        shell_backend: Option<String>,
+    },
+
+    /// 交互式对话 REPL（默认启用工具 + 多轮记忆 + 流式输出）
+    Chat {
+        /// LLM 后端：mock | magpie | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+        /// OpenAI 兼容 base_url
         #[arg(long)]
         base_url: Option<String>,
         /// system prompt
@@ -63,9 +94,15 @@ enum Command {
         /// mock 后端打字机效果的每分片延迟（毫秒，0 = 无延迟）
         #[arg(long, default_value_t = 20)]
         mock_chunk_delay_ms: u64,
-        /// 启用工具（ReAct agent 模式：read/write/patch/shell/search/web_fetch + 审批）
-        #[arg(long)]
+        /// 兼容旧参数（默认已启用工具）
+        #[arg(long, hide = true)]
         tools: bool,
+        /// 关闭工具，仅纯对话
+        #[arg(long)]
+        no_tools: bool,
+        /// 自动放行非只读工具（黑名单仍硬拦）
+        #[arg(short = 'y', long)]
+        yes: bool,
         /// shell 工具后端：git-bash（默认）| powershell
         #[arg(long)]
         shell_backend: Option<String>,
@@ -83,9 +120,12 @@ enum Command {
         system: Option<String>,
         #[arg(long)]
         shell_backend: Option<String>,
+        /// 自动放行非只读工具（黑名单仍硬拦）
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
 
-    /// 跑作业流水线（默认 analyze→plan→gather→generate→review→archive）
+    /// 跑作业流水线（默认 3 步：plan→solve→review；--fast 单步直出）
     Run {
         /// assignment.md 路径（`-` 读 stdin）
         assignment: String,
@@ -101,7 +141,13 @@ enum Command {
         /// goal 模式：自动推进全部节点，仅保留归档终检（Q9）
         #[arg(long)]
         goal: bool,
-        /// LLM 后端：mock | openai
+        /// 极速单步模式（1 次 LLM 调用直接出 report）
+        #[arg(long)]
+        fast: bool,
+        /// 自动放行工具与卡点（黑名单仍硬拦）
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// LLM 后端：mock | magpie | openai
         #[arg(long)]
         provider: Option<String>,
         /// 模型名
@@ -118,7 +164,10 @@ enum Command {
         /// goal 模式（Q9）
         #[arg(long)]
         goal: bool,
-        /// LLM 后端：mock | openai
+        /// 自动放行工具与卡点（黑名单仍硬拦）
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// LLM 后端：mock | magpie | openai
         #[arg(long)]
         provider: Option<String>,
         /// 模型名
@@ -145,6 +194,12 @@ enum Command {
     Teach {
         #[command(subcommand)]
         cmd: TeachCmd,
+    },
+
+    /// vault：本地个人资料与网站凭证脱敏库（AES-256-GCM 加密 + 系统凭据库托管密钥）
+    Vault {
+        #[command(subcommand)]
+        cmd: VaultCmd,
     },
 }
 
@@ -219,6 +274,31 @@ async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
     match cli.command {
+        Command::Ask {
+            prompt,
+            provider,
+            model,
+            base_url,
+            system,
+            max_tokens,
+            temperature,
+            no_tools,
+            yes,
+            shell_backend,
+        } => {
+            let mut cfg = Config::load();
+            apply_provider_overrides(&mut cfg, provider, model, base_url);
+            if let Some(s) = system {
+                cfg.system = Some(s);
+            }
+            if let Some(b) = shell_backend {
+                cfg.shell_backend = Some(b);
+            }
+            if yes {
+                cfg.auto_approve = Some(true);
+            }
+            ask_once(&cfg, &prompt.join(" "), !no_tools, max_tokens, temperature).await
+        }
         Command::Chat {
             provider,
             model,
@@ -227,7 +307,9 @@ async fn main() -> Result<()> {
             max_tokens,
             temperature,
             mock_chunk_delay_ms,
-            tools,
+            tools: _,
+            no_tools,
+            yes,
             shell_backend,
         } => {
             let mut cfg = Config::load();
@@ -239,10 +321,13 @@ async fn main() -> Result<()> {
             if let Some(b) = shell_backend {
                 cfg.shell_backend = Some(b);
             }
-            if tools {
-                agent_repl(&cfg, max_tokens, temperature).await
-            } else {
+            if yes {
+                cfg.auto_approve = Some(true);
+            }
+            if no_tools {
                 chat_repl(&cfg, max_tokens, temperature, mock_chunk_delay_ms).await
+            } else {
+                agent_repl(&cfg, max_tokens, temperature).await
             }
         }
         Command::Tui {
@@ -251,6 +336,7 @@ async fn main() -> Result<()> {
             base_url,
             system,
             shell_backend,
+            yes,
         } => {
             let mut cfg = Config::load();
             apply_provider_overrides(&mut cfg, provider, model, base_url);
@@ -260,6 +346,9 @@ async fn main() -> Result<()> {
             if let Some(b) = shell_backend {
                 cfg.shell_backend = Some(b);
             }
+            if yes {
+                cfg.auto_approve = Some(true);
+            }
             run_tui(&cfg).await
         }
         Command::Run {
@@ -268,6 +357,8 @@ async fn main() -> Result<()> {
             title,
             workflow,
             goal,
+            fast,
+            yes,
             provider,
             model,
             base_url,
@@ -277,18 +368,19 @@ async fn main() -> Result<()> {
                 cfg.workflow = Some(w);
             }
             apply_provider_overrides(&mut cfg, provider, model, base_url);
-            run_workflow(&cfg, &assignment, id, title, goal).await
+            run_workflow(&cfg, &assignment, id, title, goal, fast, yes).await
         }
         Command::Resume {
             id,
             goal,
+            yes,
             provider,
             model,
             base_url,
         } => {
             let mut cfg = Config::load();
             apply_provider_overrides(&mut cfg, provider, model, base_url);
-            resume_workflow(&cfg, &id, goal).await
+            resume_workflow(&cfg, &id, goal, yes).await
         }
         Command::Artifacts { cmd } => {
             let cfg = Config::load();
@@ -333,6 +425,7 @@ async fn main() -> Result<()> {
                 TeachCmd::Replay { id } => teach_replay(&cfg, &id).await,
             }
         }
+        Command::Vault { cmd } => vault_cmd(cmd),
     }
 }
 
@@ -379,8 +472,8 @@ async fn chat_repl(
     let model = cfg.model_or_default();
     info!(provider = %provider_name, model = %model, "启动 chat REPL");
 
-    println!("jojo chat — provider={provider_name} model={model}");
-    if provider_name == "openai" {
+    println!("jojo chat --no-tools — provider={provider_name} model={model}");
+    if provider_name == "openai" || provider_name == "magpie" {
         println!("端点: {}", cfg.base_url_or_default());
     }
     println!("输入消息开始对话；/help 查看命令，Ctrl+D 或 /exit 退出。");
@@ -490,18 +583,19 @@ async fn stream_turn(
         Some(u) => {
             total.accumulate(&u);
             println!(
-                "[tokens] 本轮 prompt={} completion={}｜累计 total={}",
-                u.prompt_tokens, u.completion_tokens, total.total_tokens
+                "[tokens] 本轮 {}｜累计 {}",
+                u.format_compact(),
+                total.format_compact()
             );
         }
-        None => println!("[tokens] 本轮未上报用量｜累计 total={}", total.total_tokens),
+        None => println!("[tokens] 本轮未上报用量｜累计 {}", total.format_compact()),
     }
     Ok(reply)
 }
 
-// ---------------------------------------------------------------- M1：agent REPL（CLI 审批）
+// ---------------------------------------------------------------- M1：agent REPL / ask（Host 统一装配 + 流式 + 多轮记忆）
 
-/// CLI 审批器：stdin 上问 y/n/e（PLAN.md M1-3：CLI y/n 先行）。
+/// CLI 审批器：stdin 上问 y/a/n/e。
 struct CliApprover;
 
 #[async_trait]
@@ -513,7 +607,7 @@ impl Approver for CliApprover {
         println!("│ 目标:   {}", req.target);
         println!("│ 参数:   {}", req.args);
         println!("└────────────────────────────────────────");
-        print!("批准？[y] 批准 / [n] 拒绝 / [e] 编辑参数后批准 > ");
+        print!("批准？[y] 批准 / [a] 本次会话放行此类工具 / [n] 拒绝 / [e] 编辑参数 > ");
         std::io::stdout().flush().ok();
 
         let stdin = std::io::stdin();
@@ -524,6 +618,7 @@ impl Approver for CliApprover {
             }
             match line.trim() {
                 "y" | "Y" => return Decision::Approve,
+                "a" | "A" => return Decision::ApproveSession,
                 "n" | "N" => return Decision::Deny,
                 "e" | "E" => {
                     print!("请输入新的参数 JSON > ");
@@ -535,13 +630,13 @@ impl Approver for CliApprover {
                     match serde_json::from_str(edited.trim()) {
                         Ok(value) => return Decision::Edit(value),
                         Err(e) => {
-                            eprintln!("JSON 解析失败：{e}，请重试（y/n/e）");
+                            eprintln!("JSON 解析失败：{e}，请重试（y/a/n/e）");
                             continue;
                         }
                     }
                 }
                 _ => {
-                    print!("请输入 y / n / e > ");
+                    print!("请输入 y / a / n / e > ");
                     std::io::stdout().flush().ok();
                 }
             }
@@ -549,79 +644,159 @@ impl Approver for CliApprover {
     }
 }
 
-async fn agent_repl(cfg: &Config, max_tokens: Option<u32>, temperature: Option<f32>) -> Result<()> {
-    let provider_name = cfg.provider_name().to_string();
-    let provider = build_provider(cfg, 0)?;
-    let model = cfg.model_or_default();
-    let backend = cfg.shell_backend();
-
-    let registry: ToolRegistry = default_registry(backend);
-    let workspace = std::env::current_dir().context("取当前目录失败")?;
-    let ctx = Ctx::new(&workspace);
-    let system_prompt = cfg.system.clone().unwrap_or_else(|| {
-        build_react_system_prompt(&registry, &workspace.display().to_string(), 12).unwrap_or_else(
-            |e| {
-                eprintln!("警告：system prompt 渲染失败：{e}");
-                String::new()
-            },
-        )
-    });
-
-    std::fs::create_dir_all(".jojo").ok();
-    let audit = AuditLog::file(".jojo/audit.log").context("打开 audit log 失败")?;
-
-    let bus = EventBus::default();
-    let gateway = ApprovalGateway::builder(Box::new(CliApprover))
-        .audit(audit)
-        .events(bus.sender())
-        .build();
-
-    let mut config = ReActConfig::new(&model)
+fn build_cli_agent(
+    cfg: &Config,
+    with_tools: bool,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+) -> Result<(Host, ReActAgent, EventBus)> {
+    let host = Host::from_cwd(cfg.clone())?;
+    let provider = host.provider()?;
+    let tools = if with_tools {
+        host.tools()
+    } else {
+        jojo_kernel::ToolRegistry::new()
+    };
+    let system_prompt = cfg
+        .system
+        .clone()
+        .unwrap_or_else(|| host.system_prompt_for_tools(&tools, 12));
+    let mut react_cfg = ReActConfig::new(host.model())
         .system_prompt(system_prompt)
         .max_steps(12);
-    if let Some(t) = temperature {
-        config.temperature = Some(t);
-    }
-    if let Some(m) = max_tokens {
-        config.max_tokens = Some(m);
-    }
+    react_cfg.temperature = temperature;
+    react_cfg.max_tokens = max_tokens;
 
-    let agent = ReActAgent::builder(provider, config)
-        .tools(registry)
-        .approval(gateway)
-        .ctx(ctx)
-        .bus(bus.clone())
-        .build();
+    let bus = EventBus::default();
+    let agent = host.chat_agent_with_config(
+        provider,
+        react_cfg,
+        tools,
+        Box::new(CliApprover),
+        bus.clone(),
+    )?;
+    Ok((host, agent, bus))
+}
 
-    // 后台打印 agent 事件（工具进度）
+/// 跑一轮 `agent.run(input)` 并实时流式打印 token / 工具卡片 / 用量（零竞态）。
+async fn run_agent_turn_streaming(
+    agent: &ReActAgent,
+    bus: &EventBus,
+    input: &str,
+    total_usage: &mut Usage,
+) -> Result<String, jojo_kernel::ReactError> {
     let mut rx = bus.subscribe();
-    tokio::spawn(async move {
-        while let Ok(event) = rx.recv().await {
-            match event {
-                AgentEvent::ToolStart { call, .. } => {
-                    println!("→ 调用 {} {}", call.name, call.arguments);
-                }
-                AgentEvent::ToolEnd { name, output, .. } => {
-                    let preview: String = output.content.chars().take(160).collect();
-                    if output.is_error {
-                        println!("✗ {name} 失败: {preview}");
-                    } else {
-                        println!("✓ {name}: {preview}");
-                    }
-                }
-                AgentEvent::Failed { error } => println!("✗ {error}"),
-                _ => {}
+    let mut turn_usage = Usage::default();
+    let mut printing_tokens = false;
+    let mut run_fut = std::pin::pin!(agent.run(input));
+
+    let handle_event = |ev: AgentEvent, printing_tokens: &mut bool, turn_usage: &mut Usage| match ev
+    {
+        AgentEvent::Token(t) => {
+            if !*printing_tokens {
+                print!("\njojo> ");
+                *printing_tokens = true;
+            }
+            print!("{t}");
+            std::io::stdout().flush().ok();
+        }
+        AgentEvent::ToolStart { call, .. } => {
+            if *printing_tokens {
+                println!();
+                *printing_tokens = false;
+            }
+            println!("  → 调用 {} {}", call.name, call.arguments);
+        }
+        AgentEvent::ToolEnd {
+            name,
+            output,
+            duration_ms,
+            ..
+        } => {
+            let preview: String = output.content.chars().take(160).collect();
+            if output.is_error {
+                println!("  ✗ {name}（{duration_ms}ms）: {preview}");
+            } else {
+                println!("  ✓ {name}（{duration_ms}ms）: {preview}");
             }
         }
-    });
+        AgentEvent::Usage(u) => turn_usage.accumulate(&u),
+        AgentEvent::Failed { error } => {
+            if *printing_tokens {
+                println!();
+                *printing_tokens = false;
+            }
+            println!("  ✗ {error}");
+        }
+        _ => {}
+    };
+
+    let res = loop {
+        tokio::select! {
+            biased;
+            ev = rx.recv() => {
+                if let Ok(event) = ev {
+                    handle_event(event, &mut printing_tokens, &mut turn_usage);
+                }
+            }
+            out = &mut run_fut => {
+                while let Ok(event) = rx.try_recv() {
+                    handle_event(event, &mut printing_tokens, &mut turn_usage);
+                }
+                break out;
+            }
+        }
+    };
+    if printing_tokens {
+        println!();
+    }
+    if turn_usage.total_tokens > 0 {
+        total_usage.accumulate(&turn_usage);
+        println!(
+            "[tokens] 本轮 {}｜累计 {}",
+            turn_usage.format_compact(),
+            total_usage.format_compact()
+        );
+    }
+    res
+}
+
+async fn ask_once(
+    cfg: &Config,
+    prompt: &str,
+    with_tools: bool,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+) -> Result<()> {
+    let (_host, agent, bus) = build_cli_agent(cfg, with_tools, max_tokens, temperature)?;
+    let mut total_usage = Usage::default();
+    run_agent_turn_streaming(&agent, &bus, prompt, &mut total_usage)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(())
+}
+
+async fn agent_repl(cfg: &Config, max_tokens: Option<u32>, temperature: Option<f32>) -> Result<()> {
+    let (host, agent, bus) = build_cli_agent(cfg, true, max_tokens, temperature)?;
+    let model = host.model();
+    let backend = cfg.shell_backend();
 
     println!(
-        "jojo chat --tools — provider={provider_name} model={model} shell={}",
+        "jojo chat — provider={} model={} shell={}",
+        host.provider_name(),
+        model,
         backend.as_str()
     );
-    println!("工具: read / write / patch / shell / search / web_fetch；危险操作会问你 y/n/e。");
-    println!("输入任务开始；/help 查看命令，Ctrl+D 或 /exit 退出。");
+    if host.provider_name() != "mock" {
+        println!("端点: {}", cfg.base_url_or_default());
+    }
+    println!(
+        "工具: {}；危险操作审批 y/a/n/e（或 --yes 自动放行）。",
+        agent.tools().names().join(" / ")
+    );
+    println!("输入任务开始（保留多轮记忆）；/help 查看命令，Ctrl+D 或 /exit 退出。");
 
+    let mut total_usage = Usage::default();
     let stdin = std::io::stdin();
     loop {
         print!("\n你 > ");
@@ -640,6 +815,16 @@ async fn agent_repl(cfg: &Config, max_tokens: Option<u32>, temperature: Option<f
                 print_agent_help();
                 continue;
             }
+            "/reset" => {
+                agent.reset().await;
+                total_usage = Usage::default();
+                println!("会话历史与用量已重置。");
+                continue;
+            }
+            "/usage" => {
+                println!("累计 token 用量：{}", total_usage.format_compact());
+                continue;
+            }
             "/tools" => {
                 println!("已挂载: {}", agent.tools().names().join(", "));
                 continue;
@@ -647,12 +832,12 @@ async fn agent_repl(cfg: &Config, max_tokens: Option<u32>, temperature: Option<f
             _ => {}
         }
 
-        match agent.run(input).await {
-            Ok(reply) => {
-                println!("\njojo> {reply}");
-            }
-            Err(e) => eprintln!("\n出错了：{e:#}"),
+        if let Err(e) = run_agent_turn_streaming(&agent, &bus, input, &mut total_usage).await {
+            eprintln!("\n出错了：{e:#}");
         }
+    }
+    if total_usage.total_tokens > 0 {
+        println!("\n退出。本次会话累计 {}", total_usage.format_compact());
     }
     Ok(())
 }
@@ -668,29 +853,15 @@ async fn run_tui(cfg: &Config) -> Result<()> {
         .system
         .clone()
         .unwrap_or_else(|| host.system_prompt_for_tools(&registry, 12));
-    let workspace = host.workspace().to_path_buf();
     let backend = cfg.shell_backend();
-
-    std::fs::create_dir_all(".jojo").ok();
-    let audit = AuditLog::file(".jojo/audit.log").context("打开 audit log 失败")?;
 
     info!(provider = %cfg.provider_name(), model = %model, shell = backend.as_str(), "启动 TUI");
     jojo_tui::run_tui(move |approver, bus| {
-        let gateway = ApprovalGateway::builder(Box::new(approver))
-            .audit(audit)
-            .events(bus.sender())
-            .build();
-        ReActAgent::builder(
-            provider,
-            ReActConfig::new(model)
-                .system_prompt(system_prompt)
-                .max_steps(12),
-        )
-        .tools(registry)
-        .approval(gateway)
-        .ctx(Ctx::new(&workspace))
-        .bus(bus)
-        .build()
+        let react_cfg = ReActConfig::new(model)
+            .system_prompt(system_prompt)
+            .max_steps(12);
+        host.chat_agent_with_config(provider, react_cfg, registry, Box::new(approver), bus)
+            .expect("装配 TUI agent 失败")
     })
     .await
 }
@@ -709,9 +880,11 @@ fn print_agent_help() {
     println!(
         "命令：\n  \
          /help    显示本帮助\n  \
+         /reset   清空多轮会话历史与用量\n  \
+         /usage   查看本会话累计 token 用量\n  \
          /tools   查看已挂载工具\n  \
          /exit    退出（Ctrl+D 同效）\n\
-         审批：y 批准 / n 拒绝 / e 编辑参数后批准\n\
+         审批：y 批准 / a 本次会话放行此类工具 / n 拒绝 / e 编辑参数\n\
          进行中的任务：Ctrl+C 中断"
     );
 }

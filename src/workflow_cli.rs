@@ -8,13 +8,16 @@
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_kernel::react::{AgentEvent, EventBus};
-use jojo_workflow::{CheckpointApprover, NodeDef, RunOutcome, WorkflowDefinition, WorkflowEngine};
+use jojo_llm::Usage;
+use jojo_workflow::{
+    AutoConfirm, CheckpointApprover, NodeDef, RunOutcome, WorkflowDefinition, WorkflowEngine,
+};
 
 use crate::{ArtifactsCmd, CliApprover};
 use jojo_app::{Config, EngineOptions, Host};
@@ -56,12 +59,14 @@ fn read_assignment(path: &str) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("读取作业文件失败: {path}"))
 }
 
-/// 标题：首行非空文本，否则文件名。
+/// 标题：首行非空文本（去 BOM 与 `#` 标记），否则文件名。
 fn title_from(source: &str, fallback: &str) -> String {
     source
         .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.trim_start_matches('\u{feff}').trim())
+        .find(|l| !l.is_empty())
+        .map(|l| l.trim_start_matches('#').trim())
+        .filter(|l| !l.is_empty())
         .map(|l| l.chars().take(60).collect())
         .unwrap_or_else(|| fallback.to_string())
 }
@@ -71,21 +76,36 @@ fn build_engine(
     cfg: &Config,
     store: ArtifactStore,
     goal: bool,
+    yes: bool,
     definition: WorkflowDefinition,
 ) -> Result<WorkflowEngine> {
-    let host = Host::from_cwd(cfg.clone())?;
+    let mut cfg = cfg.clone();
+    if yes {
+        cfg.auto_approve = Some(true);
+    }
+    let checkpoint: Arc<dyn CheckpointApprover> = if yes || cfg.auto_approve() {
+        Arc::new(AutoConfirm)
+    } else {
+        Arc::new(CliCheckpointApprover)
+    };
+    let host = Host::from_cwd(cfg)?;
     let (engine, _bus) = host.workflow_engine(
         store,
         definition,
         Box::new(CliApprover),
-        EngineOptions::new(Arc::new(CliCheckpointApprover)).goal(goal),
+        EngineOptions::new(checkpoint).goal(goal),
     )?;
     Ok(engine)
 }
 
-/// 解析 workflow 定义（配置 > 内置默认流水线，逻辑在 Host）。
-fn load_definition(cfg: &Config) -> Result<WorkflowDefinition> {
-    Host::new(cfg.clone(), std::env::current_dir()?).load_workflow()
+/// 解析 workflow 定义（`--fast` > 配置 `workflow` > 内置默认流水线）。
+fn load_definition(cfg: &Config, fast: bool) -> Result<WorkflowDefinition> {
+    let host = Host::new(cfg.clone(), std::env::current_dir()?);
+    if fast {
+        host.load_fast_workflow()
+    } else {
+        host.load_workflow()
+    }
 }
 
 /// CLI 卡点审批（S1：工件清单 + 头部摘要 + diff 入口，y/N）。
@@ -116,8 +136,8 @@ impl CheckpointApprover for CliCheckpointApprover {
     }
 }
 
-/// 后台打印 agent 事件（节点内的工具进度）。
-fn spawn_event_printer(bus: &EventBus) {
+/// 后台打印 agent 事件（节点内的工具进度 + 累计 token 用量）。
+fn spawn_event_printer(bus: &EventBus, usage: Arc<Mutex<Usage>>) {
     let mut rx = bus.subscribe();
     tokio::spawn(async move {
         while let Ok(event) = rx.recv().await {
@@ -148,6 +168,11 @@ fn spawn_event_printer(bus: &EventBus) {
                         source, request.tool, request.target, decision
                     );
                 }
+                AgentEvent::Usage(u) => {
+                    if let Ok(mut guard) = usage.lock() {
+                        guard.accumulate(&u);
+                    }
+                }
                 _ => {}
             }
         }
@@ -161,6 +186,8 @@ pub async fn run_workflow(
     id: Option<String>,
     title: Option<String>,
     goal: bool,
+    fast: bool,
+    yes: bool,
 ) -> Result<()> {
     let source = read_assignment(assignment_path)?;
     if source.trim().is_empty() {
@@ -168,7 +195,7 @@ pub async fn run_workflow(
     }
     let id = id.unwrap_or_else(|| id_from_path(assignment_path));
     let title = title.unwrap_or_else(|| title_from(&source, &id));
-    let definition = load_definition(cfg)?;
+    let definition = load_definition(cfg, fast)?;
     let workspace = std::env::current_dir().context("取当前目录失败")?;
 
     let store = match ArtifactStore::init(&workspace, &id, &title, &source) {
@@ -186,19 +213,27 @@ pub async fn run_workflow(
         definition.nodes.len()
     );
     println!("  目录: {}", store.root().display());
-    if goal {
-        println!("  模式: goal（自动推进，仅归档终检）");
+    if goal || fast || yes {
+        println!(
+            "  模式: goal={} fast={} auto_approve={}",
+            goal,
+            fast,
+            yes || cfg.auto_approve()
+        );
     }
 
-    let mut engine = build_engine(cfg, store, goal, definition)?;
-    spawn_event_printer(engine.bus());
+    let usage = Arc::new(Mutex::new(Usage::default()));
+    let mut engine = build_engine(cfg, store, goal, yes, definition)?;
+    spawn_event_printer(engine.bus(), Arc::clone(&usage));
     let outcome = engine.run().await?;
-    print_outcome(&id, &outcome, engine.store());
+    tokio::task::yield_now().await;
+    let total_usage = *usage.lock().expect("usage 锁中毒");
+    print_outcome(&id, &outcome, engine.store(), &total_usage);
     Ok(())
 }
 
 /// `jojo resume`
-pub async fn resume_workflow(cfg: &Config, id: &str, goal: bool) -> Result<()> {
+pub async fn resume_workflow(cfg: &Config, id: &str, goal: bool, yes: bool) -> Result<()> {
     let workspace = std::env::current_dir().context("取当前目录失败")?;
     let mut store = ArtifactStore::open(&workspace, id)
         .with_context(|| format!("打开作业失败: {id}（.jojo/assignments/{id}/ 不存在？）"))?;
@@ -209,21 +244,24 @@ pub async fn resume_workflow(cfg: &Config, id: &str, goal: bool) -> Result<()> {
         return Ok(());
     }
     store.set_paused(false)?;
-    let definition = load_definition(cfg)?;
+    let definition = load_definition(cfg, false)?;
 
     println!(
         "恢复作业 {id}：阶段 {} → 游标 {}",
         store.phase().as_str(),
         store.meta().cursor
     );
-    let mut engine = build_engine(cfg, store, goal, definition)?;
-    spawn_event_printer(engine.bus());
+    let usage = Arc::new(Mutex::new(Usage::default()));
+    let mut engine = build_engine(cfg, store, goal, yes, definition)?;
+    spawn_event_printer(engine.bus(), Arc::clone(&usage));
     let outcome = engine.run().await?;
-    print_outcome(id, &outcome, engine.store());
+    tokio::task::yield_now().await;
+    let total_usage = *usage.lock().expect("usage 锁中毒");
+    print_outcome(id, &outcome, engine.store(), &total_usage);
     Ok(())
 }
 
-fn print_outcome(id: &str, outcome: &RunOutcome, store: &ArtifactStore) {
+fn print_outcome(id: &str, outcome: &RunOutcome, store: &ArtifactStore, usage: &Usage) {
     match outcome {
         RunOutcome::Completed => {
             println!("\n✅ 作业 {id} 已归档（{}）。", store.phase().as_str());
@@ -238,6 +276,9 @@ fn print_outcome(id: &str, outcome: &RunOutcome, store: &ArtifactStore) {
             print_artifact_list(store);
             println!("继续：jojo resume {id}");
         }
+    }
+    if usage.total_tokens > 0 {
+        println!("[tokens] 累计 {}", usage.format_compact());
     }
 }
 
