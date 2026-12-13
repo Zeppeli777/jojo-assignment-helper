@@ -10,6 +10,20 @@ pub fn truncate_with_marker(text: &str, max_chars: usize) -> String {
     format!("{kept}\n…[已截断，共 {total} 字符，仅显示前 {max_chars}]")
 }
 
+/// 头尾保留截断（保留约 40% 头部 + 60% 尾部）：适合编译/测试等关键报错在末尾的 shell 输出。
+pub fn truncate_head_tail(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head_len = (max_chars * 2 / 5).max(1);
+    let tail_len = max_chars.saturating_sub(head_len).max(1);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
+    let omitted = total.saturating_sub(head_len + tail_len);
+    format!("{head}\n…[中间省略 {omitted} 字符，共 {total} 字符]…\n{tail}")
+}
+
 /// 把 shell 子进程的原始输出字节转成字符串（PLAN.md M1-4：按 UTF-8 读取、工具层转码）。
 ///
 /// Windows 上 PowerShell 5.1 管道输出是 UTF-16LE（无 BOM 时间歇性出现），
@@ -205,5 +219,17 @@ mod tests {
         let text = html_to_text("<style>.a{color:red}</style><p>内容</p>");
         assert!(!text.contains("color"));
         assert!(text.contains("内容"));
+    }
+
+    #[test]
+    fn truncate_head_tail_keeps_both_ends_and_cjk_safe() {
+        let short = truncate_head_tail("abc", 10);
+        assert_eq!(short, "abc");
+
+        let long = "头一二三四五六七八九十中间省略内容很多很多尾甲乙丙丁";
+        let out = truncate_head_tail(long, 10);
+        assert!(out.starts_with("头一二三"));
+        assert!(out.contains("中间省略"));
+        assert!(out.ends_with("尾甲乙丙丁"));
     }
 }

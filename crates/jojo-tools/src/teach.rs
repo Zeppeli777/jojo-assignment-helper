@@ -222,6 +222,12 @@ impl TeachSession {
         }
     }
 
+    /// 挂载本地脱敏变量库（演示键入时瞬态展开，教学记录与回放严格保留占位符）。
+    pub fn with_vault(mut self, vault: Arc<jojo_kernel::Vault>) -> Self {
+        self.session = self.session.with_vault(vault);
+        self
+    }
+
     /// 跑完整教学（从进度断点继续）。
     pub async fn run(
         &self,
@@ -309,7 +315,7 @@ impl TeachSession {
                 record.push_str(&format!("  - 操作轨迹图：{}\n", path.display()));
             }
             record.push('\n');
-            store.save_artifact(TEACH_RECORD_ARTIFACT, "md", &record)?;
+            store.upsert_artifact(TEACH_RECORD_ARTIFACT, "md", &record)?;
         }
         Ok(())
     }
@@ -334,7 +340,7 @@ pub fn save_progress(
             reason: e.to_string(),
         }
     })?;
-    store.save_artifact(TEACH_PROGRESS_ARTIFACT, "json", &json)?;
+    store.upsert_artifact(TEACH_PROGRESS_ARTIFACT, "json", &json)?;
     Ok(())
 }
 

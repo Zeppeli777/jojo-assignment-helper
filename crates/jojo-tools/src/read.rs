@@ -16,7 +16,7 @@ pub struct ReadTool {
 impl ReadTool {
     pub fn new() -> Self {
         Self {
-            max_lines: 2000,
+            max_lines: 400,
             max_chars: 8000,
         }
     }

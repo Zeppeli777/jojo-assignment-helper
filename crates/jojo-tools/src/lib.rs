@@ -20,6 +20,7 @@ mod search_provider;
 mod shell;
 pub mod teach;
 mod util;
+mod vault;
 mod web_fetch;
 mod web_search;
 mod write;
@@ -44,21 +45,29 @@ pub use search_provider::{
     DuckDuckGoProvider, MultiSearchProvider, SearchError, SearchProvider, SearchResult,
     SearxNGProvider, WikipediaProvider, parse_ddg_html,
 };
-pub use shell::{ShellBackend, ShellTool};
+pub use shell::{ShellBackend, ShellTool, resolve_git_bash};
 pub use teach::{
     TEACH_PROGRESS_ARTIFACT, TEACH_RECORD_ARTIFACT, TeachError, TeachIO, TeachProgress,
     TeachSession, TeachStep, load_progress, parse_steps, save_progress,
 };
-pub use util::{decode_shell_output, html_to_text, truncate_with_marker};
+pub use util::{decode_shell_output, html_to_text, truncate_head_tail, truncate_with_marker};
+pub use vault::VaultListTool;
 pub use web_fetch::WebFetchTool;
 pub use web_search::WebSearchTool;
 pub use write::WriteTool;
 
-use jojo_kernel::ToolRegistry;
+use std::sync::Arc;
 
-/// 注册全部内置工具（shell 后端可配置，默认 Git Bash）。
+use jojo_kernel::{ToolRegistry, Vault};
+
+/// 注册全部内置工具（shell 后端可配置，默认 Git Bash；默认挂载空 Vault 的 `vault_list`）。
 /// `web_search` 默认挂免 key 搜索链（DuckDuckGo → Wikipedia，MultiSearchProvider）。
 pub fn default_registry(shell_backend: ShellBackend) -> ToolRegistry {
+    default_registry_with_vault(shell_backend, Arc::new(Vault::empty()))
+}
+
+/// 注册全部内置工具并注入指定 [`Vault`]（供 `Host` 统一装配）。
+pub fn default_registry_with_vault(shell_backend: ShellBackend, vault: Arc<Vault>) -> ToolRegistry {
     let mut r = ToolRegistry::new();
     r.add(ReadTool::new())
         .add(WriteTool::new())
@@ -66,8 +75,7 @@ pub fn default_registry(shell_backend: ShellBackend) -> ToolRegistry {
         .add(ShellTool::new(shell_backend))
         .add(SearchTool::new())
         .add(WebFetchTool::new())
-        .add(WebSearchTool::new(std::sync::Arc::new(
-            MultiSearchProvider::keyless(),
-        )));
+        .add(WebSearchTool::new(Arc::new(MultiSearchProvider::keyless())))
+        .add(VaultListTool::new(vault));
     r
 }

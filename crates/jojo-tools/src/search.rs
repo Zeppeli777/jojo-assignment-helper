@@ -22,7 +22,7 @@ impl Default for SearchTool {
 
 impl SearchTool {
     pub fn new() -> Self {
-        Self { max_results: 50 }
+        Self { max_results: 30 }
     }
 
     pub fn max_results(mut self, n: usize) -> Self {
@@ -92,7 +92,7 @@ impl Tool for SearchTool {
             return Ok(ToolOutput::text("（无匹配）"));
         }
         let text = matches.join("\n");
-        Ok(ToolOutput::text(truncate_with_marker(&text, 20_000)))
+        Ok(ToolOutput::text(truncate_with_marker(&text, 8_000)))
     }
 }
 

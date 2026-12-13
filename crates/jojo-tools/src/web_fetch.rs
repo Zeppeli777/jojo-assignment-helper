@@ -33,7 +33,7 @@ impl WebFetchTool {
             .expect("构造 reqwest client 失败");
         Self {
             client,
-            max_chars: 20_000,
+            max_chars: 8_000,
         }
     }
 

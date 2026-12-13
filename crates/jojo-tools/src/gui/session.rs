@@ -118,6 +118,7 @@ pub struct ComputerUseSession {
     capture: std::sync::Arc<dyn ScreenCapture>,
     input: std::sync::Arc<dyn InputBackend>,
     config: ComputerUseConfig,
+    vault: Option<std::sync::Arc<jojo_kernel::Vault>>,
 }
 
 impl std::fmt::Debug for ComputerUseSession {
@@ -125,6 +126,7 @@ impl std::fmt::Debug for ComputerUseSession {
         f.debug_struct("ComputerUseSession")
             .field("model", &self.config.model)
             .field("max_steps", &self.config.max_steps)
+            .field("vault", &self.vault.is_some())
             .finish()
     }
 }
@@ -141,7 +143,14 @@ impl ComputerUseSession {
             capture,
             input,
             config,
+            vault: None,
         }
+    }
+
+    /// 挂载本地脱敏变量库（仅在 `input.type_text` 瞬间展开，StepRecord 保持占位符）。
+    pub fn with_vault(mut self, vault: std::sync::Arc<jojo_kernel::Vault>) -> Self {
+        self.vault = Some(vault);
+        self
     }
 
     /// 跑一个任务；返回 done 的 summary。
@@ -150,9 +159,12 @@ impl ComputerUseSession {
             .input
             .screen_size()
             .map_err(|e| SessionError::Input(e.to_string()))?;
-        let system = VISION_SYSTEM_TEMPLATE
+        let mut system = VISION_SYSTEM_TEMPLATE
             .replace("{width}", &width.to_string())
             .replace("{height}", &height.to_string());
+        if let Some(vault) = &self.vault {
+            system.push_str(&vault.vision_prompt_hint());
+        }
         let mut messages = vec![
             Message::system(system),
             Message::user(format!("任务：{task}")),
@@ -168,7 +180,10 @@ impl ComputerUseSession {
                 .capture()
                 .map_err(|e| SessionError::Capture(e.to_string()))?;
 
-            // 2. 问模型
+            // 2. 清理历史消息里的旧截图（只保留当前步的屏幕，省 5~10x 视觉 token），再问模型
+            for m in &mut messages {
+                m.images.clear();
+            }
             messages.push(Message::user_with_images(
                 format!("第 {index} 步：当前屏幕如下，请给出下一个动作。"),
                 vec![jojo_llm::ImageContent::png(base64_encode(&shot.png))],
@@ -279,7 +294,20 @@ impl ComputerUseSession {
     fn execute(&self, action: &GuiAction) -> Result<(), GuiError> {
         match action {
             GuiAction::Click { x, y, button } => self.input.click(*x, *y, *button),
-            GuiAction::Type { text } => self.input.type_text(text),
+            GuiAction::Type { text } => {
+                let resolved = match &self.vault {
+                    Some(vault) => vault
+                        .hydrate_str(text, &jojo_kernel::HydrateChannel::GuiVisionType)
+                        .map_err(|e| GuiError::Input(vault.redact_text(&e.to_string())))?,
+                    None => text.clone(),
+                };
+                self.input
+                    .type_text(&resolved)
+                    .map_err(|e| match &self.vault {
+                        Some(v) => GuiError::Input(v.redact_text(&e.to_string())),
+                        None => e,
+                    })
+            }
             GuiAction::Key { key } => self.input.key(key),
             GuiAction::Wait { ms } => {
                 let delay = Duration::from_millis(*ms);
@@ -495,5 +523,101 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[tokio::test]
+    async fn prunes_old_screenshots_so_each_request_carries_at_most_one_image() {
+        use std::sync::Mutex;
+        let seen_image_counts = Arc::new(Mutex::new(Vec::<usize>::new()));
+        struct CountImagesProvider {
+            counts: Arc<Mutex<Vec<usize>>>,
+            replies: Mutex<std::collections::VecDeque<String>>,
+        }
+        #[async_trait::async_trait]
+        impl Provider for CountImagesProvider {
+            fn name(&self) -> &str {
+                "count-images"
+            }
+            async fn complete(
+                &self,
+                req: &ChatRequest,
+            ) -> Result<jojo_llm::ChatResponse, jojo_llm::LlmError> {
+                let total_imgs: usize = req.messages.iter().map(|m| m.images.len()).sum();
+                self.counts.lock().unwrap().push(total_imgs);
+                let text = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+                Ok(jojo_llm::ChatResponse {
+                    content: text,
+                    tool_calls: vec![],
+                    finish_reason: Some("stop".into()),
+                    usage: None,
+                })
+            }
+            async fn stream(
+                &self,
+                _req: &ChatRequest,
+            ) -> Result<jojo_llm::ChatStream, jojo_llm::LlmError> {
+                Err(jojo_llm::LlmError::Stream("test only uses complete".into()))
+            }
+        }
+
+        let provider = Arc::new(CountImagesProvider {
+            counts: seen_image_counts.clone(),
+            replies: Mutex::new(
+                [
+                    r#"{"action":"click","x":10,"y":20}"#.to_string(),
+                    r#"{"action":"wait","ms":0}"#.to_string(),
+                    r#"{"action":"done","summary":"完成"}"#.to_string(),
+                ]
+                .into(),
+            ),
+        });
+        let s = ComputerUseSession::new(
+            provider,
+            Arc::new(ScriptedScreenCapture::new(32, 32)),
+            Arc::new(RecordingInputBackend::new()),
+            ComputerUseConfig::new("m").step_delay(Duration::ZERO),
+        );
+        let mut sink = CollectSink::default();
+        s.run("三步任务", &mut sink).await.unwrap();
+        let counts = seen_image_counts.lock().unwrap();
+        assert_eq!(*counts, vec![1, 1, 1]);
+    }
+
+    #[tokio::test]
+    async fn vault_hydrates_type_action_while_keeping_placeholder_in_step_record() {
+        use jojo_kernel::{Vault, VaultEntry};
+
+        let vault = Arc::new(
+            Vault::in_memory([VaultEntry::secret("site.oj.password", "GuiSecret!234")]).unwrap(),
+        );
+        let input = Arc::new(RecordingInputBackend::new());
+        let s = ComputerUseSession::new(
+            Arc::new(MockProvider::with_script(
+                "mock",
+                vec![
+                    MockReply::Text(
+                        r#"{"action":"type","text":"{{vault:site.oj.password}}"}"#.into(),
+                    ),
+                    MockReply::Text(r#"{"action":"done","summary":"登录已输入"}"#.into()),
+                ],
+            )),
+            Arc::new(ScriptedScreenCapture::new(32, 32)),
+            input.clone(),
+            ComputerUseConfig::new("m")
+                .step_delay(Duration::ZERO)
+                .annotate(false),
+        )
+        .with_vault(vault);
+
+        let mut sink = CollectSink::default();
+        let summary = s.run("输入密码登录", &mut sink).await.unwrap();
+        assert_eq!(summary, "登录已输入");
+
+        // 真实输入后端收到了展开后的密码
+        assert_eq!(input.actions(), vec!["type(GuiSecret!234)"]);
+        // StepRecord 存档与摘要严格保留占位符，绝不含明文
+        let step_summary = sink.records[0].action.summary();
+        assert!(step_summary.contains("{{vault:site.oj.password}}"));
+        assert!(!step_summary.contains("GuiSecret!234"));
     }
 }

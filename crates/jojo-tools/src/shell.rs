@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use jojo_kernel::tool::{Ctx, Permission, Tool, ToolError, ToolOutput, schema_for};
 use serde::Deserialize;
 
-use crate::util::{decode_shell_output, truncate_with_marker};
+use crate::util::{decode_shell_output, truncate_head_tail};
 
 /// shell 后端实现。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,7 +62,7 @@ impl ShellTool {
         Self {
             backend,
             default_timeout: Duration::from_secs(120),
-            max_output_chars: 30_000,
+            max_output_chars: 8_000,
         }
     }
 
@@ -91,7 +91,7 @@ impl ShellTool {
     fn build_command(&self, command: &str) -> tokio::process::Command {
         let mut cmd = match self.backend {
             ShellBackend::GitBash => {
-                let mut c = tokio::process::Command::new("bash");
+                let mut c = tokio::process::Command::new(resolve_git_bash());
                 c.arg("-c").arg(command);
                 c
             }
@@ -110,6 +110,36 @@ impl ShellTool {
     }
 }
 
+/// 定位 Git Bash 可执行文件：优先避开 Windows `System32\bash.exe`（WSL 桩，会打代理警告）。
+#[cfg(windows)]
+pub fn resolve_git_bash() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("JOJO_GIT_BASH")
+        && !p.is_empty()
+    {
+        let pb = std::path::PathBuf::from(p);
+        if pb.is_file() {
+            return pb;
+        }
+    }
+    let mut candidates = vec![
+        std::path::PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
+        std::path::PathBuf::from(r"C:\Program Files\Git\usr\bin\bash.exe"),
+        std::path::PathBuf::from(r"C:\Program Files (x86)\Git\bin\bash.exe"),
+    ];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(local).join(r"Programs\Git\bin\bash.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("bash"))
+}
+
+#[cfg(not(windows))]
+pub fn resolve_git_bash() -> std::path::PathBuf {
+    std::path::PathBuf::from("bash")
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ShellArgs {
     /// 要执行的命令（按当前后端语义执行）。
@@ -126,7 +156,7 @@ impl Tool for ShellTool {
     }
 
     fn description(&self) -> &str {
-        "在工作区目录执行 shell 命令（当前后端见系统提示）；stdout/stderr 合并返回，非零退出码视为失败"
+        "在工作区根目录执行 shell 命令（已位于工作区，无需 cd；Windows 路径请加引号或用正斜杠）；stdout/stderr 合并返回"
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -180,7 +210,7 @@ impl Tool for ShellTool {
             }
             text.push_str(stderr.trim_end());
         }
-        let text = truncate_with_marker(&text, self.max_output_chars);
+        let text = truncate_head_tail(&text, self.max_output_chars);
 
         if code == 0 {
             Ok(ToolOutput::text(if text.is_empty() {
@@ -207,7 +237,7 @@ mod tests {
     /// CI 的 ubuntu runner 上 bash 一定在；windows 上 Git Bash 随 git 安装。
     /// 没有 bash 的环境跳过（不视为失败）。
     fn has_bash() -> bool {
-        std::process::Command::new("bash")
+        std::process::Command::new(resolve_git_bash())
             .arg("-c")
             .arg("exit 0")
             .status()
@@ -326,7 +356,7 @@ mod tests {
             .run(&ctx, serde_json::json!({"command": "seq 1 100"}))
             .await
             .unwrap();
-        assert!(out.content.contains("已截断"));
+        assert!(out.content.contains("省略"), "实际: {}", out.content);
     }
 
     #[test]
