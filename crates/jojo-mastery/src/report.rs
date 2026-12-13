@@ -1,12 +1,10 @@
 //! 掌握度报告（PLAN.md M3-4）：讲清了什么 / 卡在哪 / 下次复习什么。
-
-use std::sync::Arc;
+//!
+//! 零 token 确定性生成：所有判定、轮数与缺口已在费曼对话阶段产出，直接本地汇总落盘。
 
 use jojo_kernel::artifact::ArtifactStore;
-use jojo_llm::{ChatRequest, Message, Provider};
 
-use crate::coach::ConceptResult;
-use crate::prompts::MasteryRenderer;
+use crate::coach::{ConceptOutcome, ConceptResult};
 
 /// 报告工件逻辑名。
 pub const REPORT_ARTIFACT: &str = "mastery-report";
@@ -14,64 +12,83 @@ pub const REPORT_ARTIFACT: &str = "mastery-report";
 /// 报告生成错误。
 #[derive(Debug, thiserror::Error)]
 pub enum ReportError {
-    #[error("LLM 错误: {0}")]
-    Llm(#[from] jojo_llm::LlmError),
-
-    #[error("提示词渲染失败: {0}")]
-    Prompt(String),
-
     #[error("工件协议错误: {0}")]
     Artifact(#[from] jojo_kernel::ArtifactError),
 }
 
-/// 生成掌握度报告并落盘；返回报告文本。
-pub async fn generate_report(
-    provider: &Arc<dyn Provider>,
+/// 确定性生成掌握度报告并落盘（零 LLM 调用）；返回报告文本。
+pub fn generate_report(
     store: &mut ArtifactStore,
     results: &[ConceptResult],
-    model: &str,
 ) -> Result<String, ReportError> {
     let mastered: Vec<String> = results
         .iter()
         .filter(|r| r.is_mastered())
-        .map(|r| format!("- {}（{} 轮讲通）", r.concept.name, rounds_of(r)))
+        .map(|r| format!("- **{}**（{} 轮讲通）", r.concept.name, rounds_of(r)))
         .collect();
-    let stuck: Vec<String> = results
+
+    let stuck_items: Vec<(usize, &ConceptResult)> = results
         .iter()
-        .filter(|r| !r.is_mastered())
-        .map(|r| {
+        .enumerate()
+        .filter(|(_, r)| !r.is_mastered())
+        .collect();
+
+    let stuck: Vec<String> = stuck_items
+        .iter()
+        .map(|(_, r)| {
             let reason = first_line(r.last_coach_text());
-            format!("- {}（追问到上限未讲通{}）", r.concept.name, reason)
+            let status = match r.outcome {
+                ConceptOutcome::Abandoned => "中途退出未讲完",
+                _ => "追问到上限未讲透",
+            };
+            format!("- **{}**（{status}{reason}）", r.concept.name)
         })
         .collect();
 
-    let renderer = MasteryRenderer::new();
-    let system = renderer
-        .render_report(&serde_json::json!({
-            "title": store.meta().title,
-            "mastered": if mastered.is_empty() { "（本轮没有讲通的概念）".into() } else { mastered.join("\n") },
-            "stuck": if stuck.is_empty() { "（全部讲通）".into() } else { stuck.join("\n") },
-            "next_review": "",   // 由 LLM 依据上面的清单生成
-        }))
-        .map_err(|e| ReportError::Prompt(e.to_string()))?;
+    let next_review = if stuck_items.is_empty() {
+        "- 全部概念已讲通！建议 3 天后做一次概念卡自测题巩固长时记忆。".to_string()
+    } else {
+        stuck_items
+            .iter()
+            .map(|(idx, r)| {
+                format!(
+                    "- 重读概念卡 `card-{:02}`（**{}**）的易错点，然后用自己的话再讲一遍并完成自测题。",
+                    idx + 1,
+                    r.concept.name
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
 
-    let req = ChatRequest::new(
-        model,
-        vec![
-            Message::system(system),
-            Message::user(
-                "请基于上面的清单生成掌握度报告，「下次复习什么」一节要具体到概念和动作。",
-            ),
-        ],
+    let report = format!(
+        "# 掌握度报告——{}\n\n\
+         ## 讲清了什么（{} 个）\n{}\n\n\
+         ## 卡在哪（{} 个）\n{}\n\n\
+         ## 下次复习什么\n{}\n",
+        store.meta().title,
+        mastered.len(),
+        if mastered.is_empty() {
+            "（本轮没有讲通的概念）".to_string()
+        } else {
+            mastered.join("\n")
+        },
+        stuck.len(),
+        if stuck.is_empty() {
+            "（全部讲通）".to_string()
+        } else {
+            stuck.join("\n")
+        },
+        next_review,
     );
-    let resp = provider.complete(&req).await?;
-    store.save_artifact(REPORT_ARTIFACT, "md", &resp.content)?;
-    Ok(resp.content)
+
+    store.upsert_artifact(REPORT_ARTIFACT, "md", &report)?;
+    Ok(report)
 }
 
 fn rounds_of(r: &ConceptResult) -> usize {
     match r.outcome {
-        crate::coach::ConceptOutcome::Mastered { rounds } => rounds,
+        ConceptOutcome::Mastered { rounds } => rounds,
         _ => 0,
     }
 }
@@ -90,7 +107,6 @@ mod tests {
     use super::*;
     use crate::coach::{ConceptOutcome, Turn, TurnRole};
     use crate::concepts::Concept;
-    use jojo_llm::{MockProvider, MockReply};
 
     fn result(name: &str, mastered: bool, coach: &str) -> ConceptResult {
         ConceptResult {
@@ -110,42 +126,33 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn generates_and_saves_report() {
+    #[test]
+    fn generates_and_saves_report_without_llm() {
         let dir = tempfile::tempdir().unwrap();
         let mut store =
             jojo_kernel::ArtifactStore::init(dir.path(), "hw", "数学作业", "x").unwrap();
-        let provider: Arc<dyn Provider> = Arc::new(MockProvider::with_script(
-            "mock",
-            vec![MockReply::Text("# 掌握度报告\n讲清了：勾股定理".into())],
-        ));
         let text = generate_report(
-            &provider,
             &mut store,
             &[
                 result("勾股定理", true, "好"),
                 result("极限", false, "【要点覆盖】未讲清：ε-δ 语言"),
             ],
-            "m",
         )
-        .await
         .unwrap();
-        assert!(text.contains("掌握度报告"));
+        assert!(text.contains("掌握度报告——数学作业"));
+        assert!(text.contains("勾股定理"));
+        assert!(text.contains("极限"));
+        assert!(text.contains("card-02"));
         let (_, saved) = store.latest(REPORT_ARTIFACT).unwrap();
         assert_eq!(saved, text);
     }
 
-    #[tokio::test]
-    async fn all_mastered_report() {
+    #[test]
+    fn all_mastered_report() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = jojo_kernel::ArtifactStore::init(dir.path(), "hw", "作业", "x").unwrap();
-        let provider: Arc<dyn Provider> = Arc::new(MockProvider::with_script(
-            "mock",
-            vec![MockReply::Text("全部讲通".into())],
-        ));
-        let text = generate_report(&provider, &mut store, &[result("甲", true, "好")], "m")
-            .await
-            .unwrap();
-        assert!(!text.is_empty());
+        let text = generate_report(&mut store, &[result("甲", true, "好")]).unwrap();
+        assert!(text.contains("全部讲通"));
+        assert!(text.contains("自测题"));
     }
 }

@@ -25,7 +25,7 @@ pub struct Concept {
 /// 单工件喂给 LLM 的截断字符数。
 const PER_ARTIFACT_LIMIT: usize = 4000;
 /// 材料总截断。
-const TOTAL_LIMIT: usize = 16_000;
+const TOTAL_LIMIT: usize = 8_000;
 
 /// 抽取错误。
 #[derive(Debug, thiserror::Error)]
@@ -70,11 +70,12 @@ pub async fn extract_concepts(
     Ok(concepts)
 }
 
-/// 汇总 store 里的工件文本（按序号排序，单工件截断）。
+/// 汇总 store 里的核心内容工件（仅取最新版，过滤元信息/过程工件）；若无正文工件且有原始需求则回退 `source`。
 pub fn collect_materials(store: &ArtifactStore) -> String {
+    const CONTENT_NAMES: &[&str] = &["report", "draft", "analysis", "materials"];
     let mut out = String::new();
-    for artifact in store.list() {
-        if let Ok(text) = store.read(&artifact) {
+    for name in CONTENT_NAMES {
+        if let Some((artifact, text)) = store.latest(name) {
             out.push_str(&format!(
                 "## {}\n{}\n\n",
                 artifact.file_name(),
@@ -82,7 +83,33 @@ pub fn collect_materials(store: &ArtifactStore) -> String {
             ));
         }
     }
+    if out.is_empty() {
+        // 兜底：自定义 workflow 用了非默认工件名时，取非过程/非 mastery 的最新版工件
+        let mut seen = std::collections::HashSet::new();
+        for artifact in store.list().into_iter().rev() {
+            if is_ignored_artifact(&artifact.name) || !seen.insert(artifact.name.clone()) {
+                continue;
+            }
+            if let Ok(text) = store.read(&artifact) {
+                out.push_str(&format!(
+                    "## {}\n{}\n\n",
+                    artifact.file_name(),
+                    truncate_with_marker(&text, PER_ARTIFACT_LIMIT)
+                ));
+            }
+        }
+    }
     out
+}
+
+fn is_ignored_artifact(name: &str) -> bool {
+    name == "feynman-transcript"
+        || name == "concepts"
+        || name == "mastery-report"
+        || name == "review"
+        || name == "plan"
+        || name.starts_with("card-")
+        || name.starts_with("teach-")
 }
 
 /// 宽容解析概念清单。
@@ -272,5 +299,26 @@ mod tests {
         let provider: Arc<dyn Provider> = Arc::new(MockProvider::new("mock"));
         let err = extract_concepts(&provider, &store, "m").await.unwrap_err();
         assert!(matches!(err, ExtractError::NoMaterials));
+    }
+
+    #[test]
+    fn collect_materials_prefers_latest_content_and_skips_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = jojo_kernel::ArtifactStore::init(dir.path(), "hw", "作业", "x").unwrap();
+        store.save_artifact("plan", "md", "计划步骤").unwrap();
+        store.save_artifact("report", "md", "第一版报告").unwrap();
+        store.save_artifact("report", "md", "最终报告内容").unwrap();
+        store.save_artifact("review", "md", "审核意见").unwrap();
+        store
+            .save_artifact("feynman-transcript", "md", "旧费曼对话")
+            .unwrap();
+        store.save_artifact("card-01", "md", "旧卡片").unwrap();
+
+        let m = collect_materials(&store);
+        assert!(m.contains("最终报告内容"));
+        assert!(!m.contains("第一版报告"), "只应取最新版");
+        assert!(!m.contains("旧费曼对话"), "不应回喂 transcript");
+        assert!(!m.contains("旧卡片"), "不应回喂旧卡片");
+        assert!(!m.contains("审核意见"), "不应取 review 过程工件");
     }
 }

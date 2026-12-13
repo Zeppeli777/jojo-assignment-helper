@@ -101,10 +101,10 @@ pub async fn mastery_start(
     let session = host.mastery_session(io, Some(followups))?;
     let results = session.run(&mut store, &concepts).await?;
 
-    // 3. 概念卡 + 掌握度报告
+    // 3. 概念卡（单次批量）+ 掌握度报告（零 token 本地汇总）
     println!("\n生成概念卡与掌握度报告…");
     let cards = generate_cards(&provider, &mut store, &results, &model).await?;
-    let report = generate_report(&provider, &mut store, &results, &model).await?;
+    let report = generate_report(&mut store, &results)?;
 
     // 4. 小结
     let mastered = results.iter().filter(|r| r.is_mastered()).count();

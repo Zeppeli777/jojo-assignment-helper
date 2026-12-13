@@ -1,4 +1,4 @@
-//! 提示词模板（mastery 四件套：抽取 / 教练 / 概念卡 / 报告）。
+//! 提示词模板（抽取 / 教练 / 概念卡；报告已改为零 token 本地汇总）。
 
 use handlebars::Handlebars;
 use jojo_kernel::PromptError;
@@ -9,13 +9,10 @@ pub const EXTRACT_TEMPLATE: &str = include_str!("templates/extract.hbs");
 pub const COACH_TEMPLATE: &str = include_str!("templates/coach.hbs");
 /// 概念卡模板。
 pub const CARD_TEMPLATE: &str = include_str!("templates/card.hbs");
-/// 掌握度报告模板。
-pub const REPORT_TEMPLATE: &str = include_str!("templates/report.hbs");
 
 const EXTRACT_NAME: &str = "extract";
 const COACH_NAME: &str = "coach";
 const CARD_NAME: &str = "card";
-const REPORT_NAME: &str = "report";
 
 /// mastery 渲染器（strict 模式）。
 pub struct MasteryRenderer {
@@ -36,7 +33,6 @@ impl MasteryRenderer {
             (EXTRACT_NAME, EXTRACT_TEMPLATE),
             (COACH_NAME, COACH_TEMPLATE),
             (CARD_NAME, CARD_TEMPLATE),
-            (REPORT_NAME, REPORT_TEMPLATE),
         ] {
             hb.register_template_string(name, tpl)
                 .expect("内嵌 mastery 模板编译失败（开发期错误）");
@@ -61,12 +57,6 @@ impl MasteryRenderer {
             .render(CARD_NAME, data)
             .map_err(|e| PromptError::Render(e.to_string()))
     }
-
-    pub fn render_report(&self, data: &serde_json::Value) -> Result<String, PromptError> {
-        self.hb
-            .render(REPORT_NAME, data)
-            .map_err(|e| PromptError::Render(e.to_string()))
-    }
 }
 
 #[cfg(test)]
@@ -88,16 +78,9 @@ mod tests {
                 .contains("JUDGMENT")
         );
         assert!(
-            r.render_card(&json!({"name": "勾股定理", "note": "三边关系", "gaps": ""}))
+            r.render_card(&json!({"items": "1. 勾股定理"}))
                 .unwrap()
                 .contains("自测题")
-        );
-        assert!(
-            r.render_report(
-                &json!({"title": "作业", "mastered": [], "stuck": [], "next_review": ""})
-            )
-            .unwrap()
-            .contains("掌握度")
         );
     }
 }

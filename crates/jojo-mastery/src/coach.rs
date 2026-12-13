@@ -140,25 +140,22 @@ impl FeynmanSession {
         }
     }
 
-    /// 跑完整会话；每轮对话都写回 store 的 transcript 工件。
+    /// 跑完整会话；每轮对话都把累计记录写回 store 的 transcript 工件（原地 upsert）。
     pub async fn run(
         &self,
         store: &mut ArtifactStore,
         concepts: &[crate::concepts::Concept],
     ) -> Result<Vec<ConceptResult>, MasteryError> {
         let mut results = Vec::new();
-        for (idx, concept) in concepts.iter().enumerate() {
-            let result = self.run_concept(store, idx, concept).await?;
-            let mastered = result.is_mastered();
+        let mut transcript = String::from("# 费曼对话记录\n\n");
+        for concept in concepts {
+            let result = self.run_concept(store, concept, &transcript).await?;
+            transcript.push_str(&format_concept_turns(concept, &result.turns));
+            let abandoned = matches!(result.outcome, ConceptOutcome::Abandoned);
             results.push(result);
-            // 概念之间不自动续跑：用户离开就停
-            if matches!(
-                results.last().map(|r| &r.outcome),
-                Some(ConceptOutcome::Abandoned)
-            ) {
+            if abandoned {
                 break;
             }
-            let _ = mastered;
         }
         Ok(results)
     }
@@ -166,8 +163,8 @@ impl FeynmanSession {
     async fn run_concept(
         &self,
         store: &mut ArtifactStore,
-        idx: usize,
         concept: &crate::concepts::Concept,
+        prior_transcript: &str,
     ) -> Result<ConceptResult, MasteryError> {
         let system = self
             .renderer
@@ -193,7 +190,8 @@ impl FeynmanSession {
             text: opening.clone(),
         });
         self.io.show_coach(&opening).await;
-        self.flush_transcript(store, idx, concept, &turns).await?;
+        self.flush_transcript(store, prior_transcript, concept, &turns)
+            .await?;
 
         let outcome = loop {
             // 等用户讲解
@@ -207,7 +205,8 @@ impl FeynmanSession {
                 text: user_text.clone(),
             });
             messages.push(Message::user(user_text));
-            self.flush_transcript(store, idx, concept, &turns).await?;
+            self.flush_transcript(store, prior_transcript, concept, &turns)
+                .await?;
 
             // 教练判定
             let mut req = ChatRequest::new(&self.config.model, messages.clone());
@@ -224,7 +223,8 @@ impl FeynmanSession {
             });
             messages.push(Message::assistant(resp.content.clone()));
             self.io.show_coach(&resp.content).await;
-            self.flush_transcript(store, idx, concept, &turns).await?;
+            self.flush_transcript(store, prior_transcript, concept, &turns)
+                .await?;
 
             match parse_judgment(&resp.content) {
                 Some(Judgment::Mastered) => {
@@ -249,26 +249,31 @@ impl FeynmanSession {
         })
     }
 
-    /// 把当前对话记录写回 transcript 工件（版本化，崩溃无损）。
+    /// 把累计对话记录原地写回 transcript 工件（崩溃无损，且不膨胀 `.vN` 文件）。
     async fn flush_transcript(
         &self,
         store: &mut ArtifactStore,
-        idx: usize,
+        prior_transcript: &str,
         concept: &crate::concepts::Concept,
         turns: &[Turn],
     ) -> Result<(), MasteryError> {
-        let mut text = format!("# 费曼对话记录 —— {}\n\n", concept.name);
-        for turn in turns {
-            let who = match turn.role {
-                TurnRole::Coach => "教练",
-                TurnRole::User => "你",
-            };
-            text.push_str(&format!("**{who}**：{}\n\n", turn.text));
-        }
-        store.save_artifact(TRANSCRIPT_ARTIFACT, "md", &text)?;
-        let _ = idx;
+        let mut text = prior_transcript.to_string();
+        text.push_str(&format_concept_turns(concept, turns));
+        store.upsert_artifact(TRANSCRIPT_ARTIFACT, "md", &text)?;
         Ok(())
     }
+}
+
+fn format_concept_turns(concept: &crate::concepts::Concept, turns: &[Turn]) -> String {
+    let mut text = format!("## {}\n\n", concept.name);
+    for turn in turns {
+        let who = match turn.role {
+            TurnRole::Coach => "教练",
+            TurnRole::User => "你",
+        };
+        text.push_str(&format!("**{who}**：{}\n\n", turn.text));
+    }
+    text
 }
 
 /// 从教练回复解析判定（从后往前找含 `JUDGMENT:` 的行；协议违反时按 GAPS 处理）。
@@ -471,13 +476,11 @@ mod tests {
             .unwrap();
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|r| r.is_mastered()));
-        // transcript 被重写多次 → 有多个版本
-        let versions = store.versions(TRANSCRIPT_ARTIFACT);
-        assert!(
-            versions.len() >= 4,
-            "每轮都落盘，实际 {} 版",
-            versions.len()
-        );
+        // 同一份 transcript 工件原地更新，包含全部概念（不产生 v2/v3 碎片）
+        let (_, transcript) = store.latest(TRANSCRIPT_ARTIFACT).unwrap();
+        assert!(transcript.contains("## 甲"));
+        assert!(transcript.contains("## 乙"));
+        assert_eq!(store.versions(TRANSCRIPT_ARTIFACT).len(), 1);
     }
 
     #[tokio::test]
