@@ -212,6 +212,12 @@ pub struct Usage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
+    /// 命中 prompt cache 的 token 数（provider 上报时记录）。
+    #[serde(default)]
+    pub cached_tokens: u32,
+    /// 思考/推理 token 数（reasoning 模型上报时记录）。
+    #[serde(default)]
+    pub reasoning_tokens: u32,
 }
 
 impl Usage {
@@ -220,6 +226,8 @@ impl Usage {
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens + completion_tokens,
+            cached_tokens: 0,
+            reasoning_tokens: 0,
         }
     }
 
@@ -228,6 +236,22 @@ impl Usage {
         self.prompt_tokens += other.prompt_tokens;
         self.completion_tokens += other.completion_tokens;
         self.total_tokens += other.total_tokens;
+        self.cached_tokens += other.cached_tokens;
+        self.reasoning_tokens += other.reasoning_tokens;
+    }
+
+    /// 紧凑格式：`prompt=430(cached=128) completion=36(reasoning=10) total=466`。
+    pub fn format_compact(&self) -> String {
+        let mut s = format!("prompt={}", self.prompt_tokens);
+        if self.cached_tokens > 0 {
+            s.push_str(&format!("(cached={})", self.cached_tokens));
+        }
+        s.push_str(&format!(" completion={}", self.completion_tokens));
+        if self.reasoning_tokens > 0 {
+            s.push_str(&format!("(reasoning={})", self.reasoning_tokens));
+        }
+        s.push_str(&format!(" total={}", self.total_tokens));
+        s
     }
 }
 

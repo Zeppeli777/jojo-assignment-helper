@@ -110,10 +110,58 @@ struct ChatCompletionsRequest<'a> {
 }
 
 #[derive(Debug, Deserialize)]
+struct WirePromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireCompletionTokensDetails {
+    #[serde(default)]
+    reasoning_tokens: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireUsage {
+    #[serde(default)]
+    prompt_tokens: u32,
+    #[serde(default)]
+    completion_tokens: u32,
+    #[serde(default)]
+    total_tokens: u32,
+    #[serde(default)]
+    prompt_tokens_details: Option<WirePromptTokensDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<WireCompletionTokensDetails>,
+}
+
+impl From<WireUsage> for Usage {
+    fn from(w: WireUsage) -> Self {
+        Self {
+            prompt_tokens: w.prompt_tokens,
+            completion_tokens: w.completion_tokens,
+            total_tokens: if w.total_tokens > 0 {
+                w.total_tokens
+            } else {
+                w.prompt_tokens + w.completion_tokens
+            },
+            cached_tokens: w
+                .prompt_tokens_details
+                .map(|d| d.cached_tokens)
+                .unwrap_or(0),
+            reasoning_tokens: w
+                .completion_tokens_details
+                .map(|d| d.reasoning_tokens)
+                .unwrap_or(0),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct ChatCompletionsResponse {
     choices: Vec<ResponseChoice>,
     #[serde(default)]
-    usage: Option<Usage>,
+    usage: Option<WireUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,7 +198,7 @@ struct ChatChunk {
     #[serde(default)]
     choices: Vec<ChunkChoice>,
     #[serde(default)]
-    usage: Option<Usage>,
+    usage: Option<WireUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,7 +321,7 @@ fn events_from_chunk(
         }
     }
     if let Some(usage) = chunk.usage {
-        events.push(StreamEvent::Usage(usage));
+        events.push(StreamEvent::Usage(usage.into()));
     }
     Ok(events)
 }
@@ -323,7 +371,7 @@ impl OpenAiProvider {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_string(),
             default_model: None,
-            request_timeout: Duration::from_secs(60),
+            request_timeout: Duration::from_secs(180),
             connect_timeout: Duration::from_secs(10),
             retry: RetryPolicy::default(),
         }
@@ -392,12 +440,11 @@ impl OpenAiProvider {
         } else {
             &self.client
         };
-        let resp = client
-            .post(self.endpoint())
-            .bearer_auth(&self.api_key)
-            .json(body)
-            .send()
-            .await?;
+        let mut req = client.post(self.endpoint());
+        if !self.api_key.is_empty() {
+            req = req.bearer_auth(&self.api_key);
+        }
+        let resp = req.json(body).send().await?;
         let status = resp.status();
         if !status.is_success() {
             let message = resp.text().await.unwrap_or_default();
@@ -511,7 +558,7 @@ impl Provider for OpenAiProvider {
             content: choice.message.content.unwrap_or_default(),
             tool_calls,
             finish_reason: choice.finish_reason,
-            usage: parsed.usage,
+            usage: parsed.usage.map(Into::into),
         })
     }
 
@@ -840,5 +887,67 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(p.endpoint(), "https://api.deepseek.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn parses_magpie_usage_details() {
+        let mut acc = ToolCallAccumulator::default();
+        let events = events_from_chunk(
+            &chunk(
+                r#"{"choices":[],"usage":{"prompt_tokens":430,"completion_tokens":36,"total_tokens":466,"prompt_tokens_details":{"cached_tokens":128,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":10}}}"#,
+            ),
+            &mut None,
+            &mut acc,
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![StreamEvent::Usage(Usage {
+                prompt_tokens: 430,
+                completion_tokens: 36,
+                total_tokens: 466,
+                cached_tokens: 128,
+                reasoning_tokens: 10,
+            })]
+        );
+        if let StreamEvent::Usage(u) = &events[0] {
+            assert_eq!(
+                u.format_compact(),
+                "prompt=430(cached=128) completion=36(reasoning=10) total=466"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_api_key_omits_auth_header() {
+        use wiremock::matchers::{header_exists, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]
+            })))
+            .mount(&server)
+            .await;
+        // 若收到 authorization 头则返回 401（更高优先级）
+        Mock::given(method("POST"))
+            .and(header_exists("authorization"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+
+        let p = OpenAiProvider::builder("")
+            .base_url(server.uri())
+            .default_model("m")
+            .build()
+            .unwrap();
+        let resp = p
+            .complete(&ChatRequest::new("", vec![Message::user("hi")]))
+            .await
+            .unwrap();
+        assert_eq!(resp.content, "ok");
     }
 }
