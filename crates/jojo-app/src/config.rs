@@ -34,6 +34,9 @@ pub struct FileConfig {
     /// 费曼追问上限（S4：默认 5，0 = 不限）。
     #[serde(default)]
     pub max_followups: Option<usize>,
+    /// 自动放行非只读工具与流水线卡点（等同 `--yes`，永不放行黑名单仍硬拦）。
+    #[serde(default)]
+    pub auto_approve: Option<bool>,
 }
 
 /// 解析后的最终配置（CLI 覆盖在此之前已经叠加）。
@@ -48,14 +51,27 @@ pub struct Config {
     pub workflow: Option<String>,
     pub disclaimer: Option<bool>,
     pub max_followups: Option<usize>,
+    pub auto_approve: Option<bool>,
 }
 
-/// 配置文件路径：`$JOJO_CONFIG` > `./jojo.toml`。
+/// 配置文件路径：`$JOJO_CONFIG` > `./jojo.toml` > `~/.jojo/config.toml`。
 pub fn default_config_path() -> PathBuf {
-    match std::env::var_os("JOJO_CONFIG") {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => PathBuf::from("jojo.toml"),
+    if let Some(p) = std::env::var_os("JOJO_CONFIG")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
     }
+    let local = PathBuf::from("jojo.toml");
+    if local.exists() {
+        return local;
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let global = PathBuf::from(home).join(".jojo").join("config.toml");
+        if global.exists() {
+            return global;
+        }
+    }
+    local
 }
 
 impl Config {
@@ -111,19 +127,35 @@ impl Config {
             max_followups: env("JOJO_MASTERY_MAX_FOLLOWUPS")
                 .and_then(|v| v.parse().ok())
                 .or(file.max_followups),
+            auto_approve: env_bool("JOJO_AUTO_APPROVE").or(file.auto_approve),
         }
     }
 
-    /// provider 名称（默认 mock：无 key 也可离线演示）。
+    /// provider 名称：显式配置优先；若配了 `base_url` 自动推断为 `openai`；否则默认 `mock`。
     pub fn provider_name(&self) -> &str {
-        self.provider.as_deref().unwrap_or("mock")
+        if let Some(p) = self.provider.as_deref() {
+            p
+        } else if self.base_url.is_some() {
+            "openai"
+        } else {
+            "mock"
+        }
     }
 
-    /// openai 后端的模型名（默认 gpt-4o-mini）。
+    /// 模型名（`magpie` 预设默认 `minimax-code/MiniMax-M3.1-Flash`，其余默认 `gpt-4o-mini`）。
     pub fn model_or_default(&self) -> String {
-        self.model
-            .clone()
-            .unwrap_or_else(|| "gpt-4o-mini".to_string())
+        self.model.clone().unwrap_or_else(|| {
+            if self.provider_name() == "magpie" {
+                "minimax-code/MiniMax-M3.1-Flash".to_string()
+            } else {
+                "gpt-4o-mini".to_string()
+            }
+        })
+    }
+
+    /// 是否自动放行非只读工具与卡点（`--yes` / `JOJO_AUTO_APPROVE`；黑名单仍硬拦）。
+    pub fn auto_approve(&self) -> bool {
+        self.auto_approve.unwrap_or(false)
     }
 
     /// 自定义 workflow YAML 路径（缺省用内置默认流水线）。
@@ -149,11 +181,15 @@ impl Config {
             .unwrap_or_default()
     }
 
-    /// openai 后端的 base_url（默认 OpenAI 官方）。
+    /// OpenAI 兼容端点 base_url（`magpie` 预设默认 `http://127.0.0.1:3425/v1`，其余默认 OpenAI 官方）。
     pub fn base_url_or_default(&self) -> String {
-        self.base_url
-            .clone()
-            .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+        self.base_url.clone().unwrap_or_else(|| {
+            if self.provider_name() == "magpie" {
+                "http://127.0.0.1:3425/v1".to_string()
+            } else {
+                "https://api.openai.com/v1".to_string()
+            }
+        })
     }
 }
 
@@ -324,5 +360,22 @@ system = "你是助教"
     fn missing_file_falls_back_to_defaults() {
         let cfg = Config::load_from(Path::new("definitely/not/here.toml"));
         assert_eq!(cfg.provider_name(), "mock");
+    }
+
+    #[test]
+    fn magpie_preset_and_base_url_inference() {
+        let cfg = Config {
+            provider: Some("magpie".into()),
+            ..Default::default()
+        };
+        assert_eq!(cfg.base_url_or_default(), "http://127.0.0.1:3425/v1");
+        assert_eq!(cfg.model_or_default(), "minimax-code/MiniMax-M3.1-Flash");
+
+        // 仅配 base_url 未写 provider → 自动推断 openai
+        let inferred = Config {
+            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            ..Default::default()
+        };
+        assert_eq!(inferred.provider_name(), "openai");
     }
 }

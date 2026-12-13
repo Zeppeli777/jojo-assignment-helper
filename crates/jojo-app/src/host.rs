@@ -15,13 +15,14 @@ use jojo_kernel::approval::{ApprovalGateway, Approver, AuditLog};
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_kernel::react::{EventBus, ReActAgent, ReActConfig};
 use jojo_kernel::tool::Ctx;
-use jojo_kernel::{Ctx as _CtxUnused, ToolRegistry};
+use jojo_kernel::{ToolRegistry, Vault};
 use jojo_llm::Provider;
 use jojo_mastery::{CoachIO, FeynmanSession, MasteryConfig};
 use jojo_tools::ComputerUseConfig;
 use jojo_tools::teach::{TeachIO, TeachSession};
 use jojo_workflow::{
     CheckpointApprover, EngineConfig, WorkflowDefinition, WorkflowEngine, default_definition,
+    fast_definition,
 };
 
 use crate::{Config, build_provider};
@@ -72,14 +73,37 @@ impl Default for TeachOptions {
 pub struct Host {
     config: Config,
     workspace: PathBuf,
+    vault: Arc<Vault>,
 }
 
 impl Host {
     pub fn new(config: Config, workspace: impl Into<PathBuf>) -> Self {
+        let vault = match Vault::open_default_or_empty() {
+            Ok(v) => Arc::new(v),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "加载默认 Vault 失败，本次降级为空库（可运行 `jojo vault check` 排查）"
+                );
+                Arc::new(Vault::empty())
+            }
+        };
         Self {
             config,
             workspace: workspace.into(),
+            vault,
         }
+    }
+
+    /// 注入自定义 [`Vault`]（测试或自定义加密路径用）。
+    pub fn with_vault(mut self, vault: Arc<Vault>) -> Self {
+        self.vault = vault;
+        self
+    }
+
+    /// 当前挂载的本地脱敏变量库句柄。
+    pub fn vault(&self) -> Arc<Vault> {
+        Arc::clone(&self.vault)
     }
 
     /// 以当前目录为工作区。
@@ -116,17 +140,18 @@ impl Host {
         build_provider(&self.config, chunk_delay_ms)
     }
 
-    /// 内置工具全表（shell 后端按配置）。
+    /// 内置工具全表（shell 后端按配置，自动挂载 `vault_list`）。
     pub fn tools(&self) -> ToolRegistry {
-        jojo_tools::default_registry(self.config.shell_backend())
+        jojo_tools::default_registry_with_vault(self.config.shell_backend(), self.vault())
     }
 
-    /// 工具集的 schema 文本（system prompt 用）。
+    /// 工具集的 schema 文本（system prompt 用；自动附带脱敏变量库指引，绝不含明文）。
     pub fn system_prompt_for_tools(&self, registry: &ToolRegistry, max_steps: usize) -> String {
-        jojo_kernel::build_react_system_prompt(
+        jojo_kernel::build_react_system_prompt_with_vault(
             registry,
             &self.workspace.display().to_string(),
             max_steps,
+            &self.vault,
         )
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "system prompt 渲染失败，用默认");
@@ -134,7 +159,7 @@ impl Host {
         })
     }
 
-    /// 审批网关：审批器由前端提供（CLI 键盘 / TUI 弹窗 / GUI 弹窗）。
+    /// 审批网关：审批器由前端提供（配置了 `auto_approve` 时用 AutoApprove，黑名单仍硬拦）。
     pub fn approval_gateway(
         &self,
         approver: Box<dyn Approver>,
@@ -142,13 +167,18 @@ impl Host {
         bus: &EventBus,
     ) -> Result<ApprovalGateway> {
         let audit = AuditLog::file(store.audit_path()).context("打开 audit log 失败")?;
-        Ok(ApprovalGateway::builder(approver)
+        let effective: Box<dyn Approver> = if self.config.auto_approve() {
+            Box::new(jojo_kernel::AutoApprove)
+        } else {
+            approver
+        };
+        Ok(ApprovalGateway::builder(effective)
             .audit(audit)
             .events(bus.sender())
             .build())
     }
 
-    /// 装配 ReAct agent（chat 场景）。
+    /// 装配 ReAct agent（chat/ask/tui/gui 场景）。
     pub fn chat_agent(
         &self,
         provider: Arc<dyn Provider>,
@@ -157,20 +187,42 @@ impl Host {
         approver: Box<dyn Approver>,
         bus: EventBus,
     ) -> Result<ReActAgent> {
-        let gateway = ApprovalGateway::builder(approver)
+        let config = ReActConfig::new(self.model())
+            .system_prompt(system_prompt)
+            .max_steps(12);
+        self.chat_agent_with_config(provider, config, tools, approver, bus)
+    }
+
+    /// 装配 ReAct agent（允许自定义 `ReActConfig` 的 temperature / max_tokens / max_steps）。
+    pub fn chat_agent_with_config(
+        &self,
+        provider: Arc<dyn Provider>,
+        config: ReActConfig,
+        tools: ToolRegistry,
+        approver: Box<dyn Approver>,
+        bus: EventBus,
+    ) -> Result<ReActAgent> {
+        let jojo_dir = self.workspace.join(".jojo");
+        let audit = std::fs::create_dir_all(&jojo_dir)
+            .ok()
+            .and_then(|()| AuditLog::file(jojo_dir.join("audit.log")).ok())
+            .unwrap_or_else(AuditLog::memory);
+        let effective: Box<dyn Approver> = if self.config.auto_approve() {
+            Box::new(jojo_kernel::AutoApprove)
+        } else {
+            approver
+        };
+        let gateway = ApprovalGateway::builder(effective)
+            .audit(audit)
             .events(bus.sender())
             .build();
-        Ok(ReActAgent::builder(
-            provider,
-            ReActConfig::new(self.model())
-                .system_prompt(system_prompt)
-                .max_steps(12),
-        )
-        .tools(tools)
-        .approval(gateway)
-        .ctx(Ctx::new(&self.workspace))
-        .bus(bus)
-        .build())
+        Ok(ReActAgent::builder(provider, config)
+            .tools(tools)
+            .approval(gateway)
+            .vault(self.vault())
+            .ctx(Ctx::new(&self.workspace))
+            .bus(bus)
+            .build())
     }
 
     /// 解析 workflow 定义：配置里的 `workflow` > 内置默认流水线。
@@ -181,6 +233,11 @@ impl Host {
             None => Ok(default_definition()
                 .map_err(|e| anyhow::anyhow!("内置默认流水线解析失败（开发期错误）: {e}"))?),
         }
+    }
+
+    /// 极速单节点流水线（`jojo run --fast`）。
+    pub fn load_fast_workflow(&self) -> Result<WorkflowDefinition> {
+        fast_definition().map_err(|e| anyhow::anyhow!("内置极速流水线解析失败（开发期错误）: {e}"))
     }
 
     /// 装配作业引擎；返回引擎与事件总线（前端订阅总线看节点/工具进度）。
@@ -201,6 +258,7 @@ impl Host {
         let engine = WorkflowEngine::builder(definition, store, provider, config)
             .registry(self.tools())
             .approval(gateway)
+            .vault(self.vault())
             .ctx(Ctx::new(&self.workspace))
             .goal_mode(options.goal)
             .checkpoint_approver(options.checkpoint)
@@ -222,7 +280,7 @@ impl Host {
         if let Some(n) = options.max_demo_steps {
             config = config.max_steps(n);
         }
-        Ok(TeachSession::with_real_backends(provider, config, io))
+        Ok(TeachSession::with_real_backends(provider, config, io).with_vault(self.vault()))
     }
 
     /// 装配费曼教练会话。
@@ -243,16 +301,12 @@ impl Host {
     }
 }
 
-/// 兼容占位：避免未使用导入告警（Ctx 已在上面用到，保留此处以防重构）。
-#[allow(dead_code)]
-type _Unused = _CtxUnused;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn host() -> Host {
-        Host::new(Config::default(), std::env::temp_dir())
+        Host::new(Config::default(), std::env::temp_dir()).with_vault(Arc::new(Vault::empty()))
     }
 
     #[test]
@@ -267,7 +321,7 @@ mod tests {
     fn tools_include_gui_and_fs() {
         let h = host();
         let tools = h.tools();
-        for name in ["read", "write", "shell", "web_search"] {
+        for name in ["read", "write", "shell", "web_search", "vault_list"] {
             assert!(tools.contains(name), "缺工具 {name}");
         }
     }
@@ -276,7 +330,8 @@ mod tests {
     fn loads_default_workflow() {
         let h = host();
         let def = h.load_workflow().unwrap();
-        assert_eq!(def.nodes.len(), 7);
+        assert_eq!(def.nodes.len(), 4);
+        assert_eq!(h.load_fast_workflow().unwrap().nodes.len(), 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Provider 装配：CLI / TUI / GUI 共用同一份构造逻辑。
 //!
-//! 之前这段逻辑散在 `src/main.rs`，GUI 再写一遍就会分叉；现在只有这一份。
+//! 支持 `mock`（离线演示）、`magpie`（本机网关零 key 预设）、`openai`（任意兼容端点；本机地址允许省略 key）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +9,12 @@ use anyhow::{Result, bail};
 use jojo_llm::{MockProvider, OpenAiProvider, Provider};
 
 use crate::Config;
+
+/// 判断是否本机/局域网环回地址（本地网关通常无需 API key）。
+pub fn is_local_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.contains("://127.0.0.1") || lower.contains("://localhost") || lower.contains("://[::1]")
+}
 
 /// 按配置构造 provider。
 ///
@@ -20,19 +26,22 @@ pub fn build_provider(cfg: &Config, mock_chunk_delay_ms: u64) -> Result<Arc<dyn 
                 MockProvider::new("mock").chunk_delay(Duration::from_millis(mock_chunk_delay_ms));
             Ok(Arc::new(mock))
         }
-        "openai" => {
-            let api_key = cfg.api_key.clone().ok_or_else(|| {
-                anyhow::anyhow!(
+        "magpie" | "openai" => {
+            let base_url = cfg.base_url_or_default();
+            let api_key = match cfg.api_key.clone().filter(|k| !k.is_empty()) {
+                Some(k) => k,
+                None if cfg.provider_name() == "magpie" || is_local_url(&base_url) => String::new(),
+                None => bail!(
                     "openai 后端需要 API key：设置环境变量 JOJO_API_KEY，或在 jojo.toml 中配置 api_key"
-                )
-            })?;
+                ),
+            };
             let provider = OpenAiProvider::builder(api_key)
-                .base_url(cfg.base_url_or_default())
+                .base_url(base_url)
                 .default_model(cfg.model_or_default())
                 .build()?;
             Ok(Arc::new(provider))
         }
-        other => bail!("未知 provider：{other:?}（可选：mock | openai）"),
+        other => bail!("未知 provider：{other:?}（可选：mock | magpie | openai）"),
     }
 }
 
@@ -45,6 +54,21 @@ mod tests {
         let cfg = Config::default();
         let p = build_provider(&cfg, 0).unwrap();
         assert_eq!(p.name(), "mock");
+    }
+
+    #[test]
+    fn magpie_preset_and_local_openai_need_no_key() {
+        let magpie = Config {
+            provider: Some("magpie".into()),
+            ..Default::default()
+        };
+        assert_eq!(build_provider(&magpie, 0).unwrap().name(), "openai");
+
+        let local = Config {
+            base_url: Some("http://localhost:3425/v1".into()),
+            ..Default::default()
+        };
+        assert_eq!(build_provider(&local, 0).unwrap().name(), "openai");
     }
 
     #[test]

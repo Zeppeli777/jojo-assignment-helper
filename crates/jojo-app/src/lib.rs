@@ -23,7 +23,10 @@ pub use provider::build_provider;
 pub use jojo_kernel::approval::{ApprovalRequest, Approver, Decision};
 pub use jojo_kernel::artifact::ArtifactStore;
 pub use jojo_kernel::react::{AgentEvent, EventBus, ReActAgent, ReActConfig, ReactError};
-pub use jojo_kernel::{Permission, ToolRegistry};
+pub use jojo_kernel::{
+    Permission, Sensitivity, ToolRegistry, Vault, VaultEntry, VaultEntryMeta, default_vault_path,
+    extract_domain, format_placeholder, mask_value, validate_key,
+};
 pub use jojo_llm::Provider;
 pub use jojo_tools::ShellBackend;
 pub use jojo_tools::teach::{TeachIO, TeachProgress, TeachStep};
