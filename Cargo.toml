@@ -18,7 +18,7 @@ description = "既能替你写作业，又能教你掌握作业的 Rust Agent �
 jojo-kernel = { workspace = true }
 jojo-llm = { workspace = true }
 jojo-tools = { workspace = true }
-jojo-workflow = { path = "crates/jojo-workflow" }
+jojo-workflow = { workspace = true }
 jojo-mastery = { workspace = true }
 jojo-tui = { workspace = true }
 jojo-app = { workspace = true }
