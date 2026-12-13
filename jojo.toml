@@ -1,0 +1,5 @@
+# jojo 本地默认配置（开箱直连 Magpie 网关）
+provider = "magpie"
+model = "minimax-code/MiniMax-M3.1-Flash"
+base_url = "http://127.0.0.1:3425/v1"
+shell_backend = "git-bash"

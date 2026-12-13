@@ -60,73 +60,74 @@ See [PLAN.md](PLAN.md) for the roadmap (M5: optional REST + dashboard).
 
 ## 结构
 
-cargo workspace：7 个库 crate + 1 个二进制。
+cargo workspace：7 个库 crate + 2 个二进制（`jojo`、`jojo-gui`）。
 
 | crate | 职责 |
 |---|---|
-| `jojo-kernel` | 两态状态机、ReAct 循环、ToolRegistry、WorkflowEngine、ApprovalGateway、ArtifactStore、EventBus |
-| `jojo-llm` | Provider trait + OpenAI/Anthropic 兼容客户端、SSE 流式、重试 |
-| `jojo-tools` | 内置工具：fs 读/写/patch、shell、搜索(ignore)、web fetch、md/docx 导出 |
-| `jojo-workflow` | 作业流水线：节点=角色 agent（prompt+工具子集+验收器），默认流水线 + YAML 自定义 |
-| `jojo-mastery` | 费曼教练、概念卡、掌握度报告 |
-| `jojo-tui` | ratatui 前端：会话视图 / 流程进度 / 审批弹窗 / 工件浏览器 |
-| `jojo-server` | （M4 可选）axum REST，兼容 final-project 的 API 语义 |
-| `jojo-app` | 前端共享层：Config / Provider 装配 / 审批通道 / Host（CLI、TUI、GUI 共用同一套） |
-| `jojo-gui` | 桌面端（egui/eframe）：会话流、工具卡片、审批弹窗、作业列表 |
+| `jojo-kernel` | 两态状态机、ReAct 多轮循环（含上下文预算压缩）、ToolRegistry、ApprovalGateway、ArtifactStore、EventBus |
+| `jojo-llm` | Provider trait + OpenAI 兼容客户端（含缓存/推理 token 用量解析、本地网关免 key）、SSE 流式、重试 |
+| `jojo-tools` | 内置工具：fs 读/写/patch、shell（Git Bash/PowerShell）、搜索(ignore)、web fetch、web search、computer-use/教学 |
+| `jojo-workflow` | 作业流水线：精简 3 步默认流水线（plan → solve → review/revise）+ `--fast` 单步直出 + YAML 自定义 |
+| `jojo-mastery` | 费曼教练、单次批量概念卡、零 token 本地掌握度报告 |
+| `jojo-tui` | ratatui 前端：流式会话 / 工具卡片 / 审批弹窗（y/a/n/e） / `/reset` |
+| `jojo-app` | 前端共享层：Config（支持 `magpie` 预设与 `~/.jojo/config.toml`） / Provider / 审批通道 / Host |
+| `jojo-gui` | 桌面端（egui/eframe）：会话流、工具卡片、审批弹窗、作业工件查看器 |
 | `src/`（bin `jojo`） | CLI 二进制入口 |
 
 ## 快速开始
 
+根目录自带 `jojo.toml`（默认直连本机 Magpie 网关 `http://127.0.0.1:3425/v1`，模型 `minimax-code/MiniMax-M3.1-Flash`，免 key 开箱即用；也可放全局 `~/.jojo/config.toml`）。
+
 ```bash
 cargo run -p jojo-gui                   # 桌面 GUI（egui，和 CLI/TUI 共用同一个内核）
 
-cargo run -- chat                       # 纯对话 REPL（mock 后端：离线可演示，无需 key）
-cargo run -- chat --provider openai     # 纯对话 REPL（OpenAI 兼容端点，需要 key）
-cargo run -- chat --tools               # ReAct agent：内置工具 + CLI 审批（y/n/e）
+cargo run -- ask "读取 Cargo.toml 总结"   # 单次问答（默认启用工具 + 流式输出，用完即走）
+cargo run -- ask -y "跑一下 cargo test"  # 自动放行非只读工具（危险黑名单仍硬拦）
+cargo run -- chat                       # 多轮交互 REPL（默认启用工具 + 多轮记忆 + /reset）
+cargo run -- chat --provider mock       # 离线 mock 演示，无需网关
+cargo run -- chat --no-tools            # 纯对话模式（不挂载工具）
 cargo run -- tui                        # ratatui 前端（会话流/工具卡片/审批弹窗）
 
-# M2：作业流水线
-cargo run -- run assignment.md          # 默认流水线（卡点人工确认，y/N）
-cargo run -- run assignment.md --goal   # goal 模式：自动推进，仅归档终检
+# 作业流水线
+cargo run -- run assignment.md          # 默认 3 步流水线（plan→solve→review，卡点人工确认）
+cargo run -- run assignment.md --goal   # goal 模式：自动推进，仅终检确认
+cargo run -- run assignment.md --fast --goal -y   # 极速单步直出 + 全自动确认
 cargo run -- resume <id>                # 断点恢复（Ctrl+C / kill 后状态无损）
 cargo run -- artifacts ls [id]          # 工件浏览（show/diff 同族）
 
-# M3：掌握作业
-cargo run -- mastery start <id>         # 费曼会话（你讲，它只挑错和追问）
+# 掌握作业（概念抽取 → 费曼教练 → 单次批量概念卡 → 零 token 掌握度报告）
+cargo run -- mastery start <id>
 
-# M4：手把手教学（GUI，仅 Windows）
+# 本地脱敏个人资料与凭证库（AES-256-GCM 加密存 ~/.jojo/vault.enc，不进项目 git）
+cargo run -- vault init                           # 录入姓名/学号/学院/班级/邮箱（profile）
+cargo run -- vault site add chaoxing              # 一键录入网站 URL/账号/无回显密码（secret）
+cargo run -- vault ls                             # 查看可用 {{vault:<key>}} 占位符（不显示密码）
+cargo run -- vault check                          # 检查加密库与系统凭据库主密钥状态
+
+# 手把手教学（GUI，仅 Windows）
 cargo run -- teach start <id> --steps-file steps.md   # agent 演示 → 你跟做 → 确认
 cargo run -- teach start <id> --no-annotate           # 截图不加红圈/轨迹（只留原图）
 cargo run -- teach replay <id>                        # 回放教学记录 + 截图
 ```
 
-教学截图默认带可视化标注：红圈标出要操作的位置、虚拟光标（十字准星）、
-青色操作轨迹、黄色步骤序号；每步另出一张 `NN-trajectory.png` 全程轨迹图。
+agent 模式默认挂载工具：read / write / patch / shell / search / web_fetch / web_search / vault_list。
+危险操作（write/shell/gui）默认弹审批；涉及 `secret` 敏感变量注入时强制二次审批（绕过会话放行与白名单），审批与 `.jojo/audit.log` 及 LLM 上下文全程仅保留 `{{vault:<key>}}` 占位符，执行输出强制反向脱敏。CLI/TUI 支持 `y`（批准）/ `a`（本次会话放行此类工具）/ `n`（拒绝）/ `e`（编辑参数），或启动时传 `-y`/`--yes`（黑名单仍硬拦）。
 
-GUI 调试钩子（视觉验收/回归）：
-
-```bash
-JOJO_GUI_SHOT=shot.png cargo run -p jojo-gui                 # 渲染 10 帧后自截图并退出
-JOJO_GUI_SHOT=shot.png JOJO_GUI_SHOT_FRAMES=60 JOJO_GUI_AUTOSUBMIT="你好" cargo run -p jojo-gui             # 自动发一条再截图
-```
-
-agent 模式工具集：read / write / patch / shell / search / web_fetch。
-危险操作（write/shell）默认弹审批：CLI 里输 `y`/`n`/`e`（e = 编辑参数后批准）；
-TUI 里按 `y`/`n`/`e`。审批决定全部写 `.jojo/audit.log`（JSONL）。
-
-配置优先级：CLI 参数 > 环境变量（`JOJO_*`）> `./jojo.toml` > 默认值。
+配置优先级：CLI 参数 > 环境变量（`JOJO_*`）> `./jojo.toml` > `~/.jojo/config.toml` > 默认值。
 
 | 环境变量 / 配置项 | 说明 |
 |---|---|
-| `JOJO_API_KEY` / `api_key` | API key（openai 后端必需） |
-| `JOJO_BASE_URL` / `base_url` | 如 `https://api.deepseek.com/v1`（默认 OpenAI 官方） |
-| `JOJO_MODEL` / `model` | 模型名（默认 `gpt-4o-mini`） |
-| `JOJO_PROVIDER` / `provider` | `mock`（默认）或 `openai` |
+| `JOJO_PROVIDER` / `provider` | `mock`（无配置时默认）、`magpie`（本机网关预设）或 `openai` |
+| `JOJO_MODEL` / `model` | 模型名（`magpie` 默认 `minimax-code/MiniMax-M3.1-Flash`；`openai` 默认 `gpt-4o-mini`） |
+| `JOJO_BASE_URL` / `base_url` | 如 `http://127.0.0.1:3425/v1`（配置后若未设 `provider` 将自动推断为 `openai`） |
+| `JOJO_API_KEY` / `api_key` | API key（远程 `openai` 必需；`magpie` 与本机地址可省略） |
+| `JOJO_AUTO_APPROVE` / `auto_approve` | 自动放行开关（等同 `-y`/`--yes`，黑名单仍硬拦） |
+| `JOJO_GIT_BASH` | 指定 Windows 下 Git Bash 路径（默认自动探测避开 WSL `System32\bash.exe`） |
 | `JOJO_SYSTEM` / `system` | system prompt |
 | `JOJO_SHELL_BACKEND` / `shell_backend` | shell 工具后端：`git-bash`（默认）或 `powershell` |
 | `JOJO_WORKFLOW` / `workflow` | 自定义 workflow YAML 路径（缺省内置默认流水线） |
 | `JOJO_DISCLAIMER` / `disclaimer` | 生成声明开关（Q5，默认关） |
-| `JOJO_MASTERY_MAX_FOLLOWUPS` / `mastery.max_followups` | 费曼追问上限（S4：默认 5，0 = 不限） |
+| `JOJO_MASTERY_MAX_FOLLOWUPS` / `max_followups` | 费曼追问上限（S4：默认 5，0 = 不限） |
 
 REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常显本会话 token 累计用量。
 日志走 `RUST_LOG`（默认 `info`，`RUST_LOG=debug` 看请求细节）。
