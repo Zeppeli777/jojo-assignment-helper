@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use clap::Subcommand;
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_tools::TeachError;
 use jojo_tools::teach::{
@@ -18,6 +19,31 @@ use jojo_tools::teach::{
 };
 
 use jojo_app::{Config, Host, TeachOptions};
+
+#[derive(Subcommand)]
+pub enum TeachCmd {
+    /// 对已归档作业开一场手把手教学
+    Start {
+        id: String,
+        /// markdown 步骤文件（编号列表；缺省从 plan/analysis 工件解析）
+        #[arg(long)]
+        steps_file: Option<String>,
+        /// 单步演示的最大视觉回路步数（默认 20）
+        #[arg(long)]
+        max_demo_steps: Option<usize>,
+        /// 截图不加教学标注（红圈/虚拟光标/轨迹），只留原图
+        #[arg(long)]
+        no_annotate: bool,
+        /// LLM 后端：mock | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// 回放教学过程（教学记录 + 截图清单）
+    Replay { id: String },
+}
 
 /// CLI 教学 I/O。
 struct CliTeachIO;

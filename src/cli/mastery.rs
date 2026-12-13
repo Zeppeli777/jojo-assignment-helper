@@ -11,11 +11,32 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use clap::Subcommand;
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_llm::Provider;
 use jojo_mastery::{CoachIO, Concept, extract_concepts, generate_cards, generate_report};
 
 use jojo_app::{Config, Host};
+
+#[derive(Subcommand)]
+pub enum MasteryCmd {
+    /// 对已归档作业开一场费曼会话
+    Start {
+        id: String,
+        /// 每个概念的追问上限（S4：默认 5，0 = 不限）
+        #[arg(long)]
+        max_followups: Option<usize>,
+        /// 强制重新抽取概念（忽略已存清单）
+        #[arg(long)]
+        reextract: bool,
+        /// LLM 后端：mock | openai
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名
+        #[arg(long)]
+        model: Option<String>,
+    },
+}
 
 /// 概念清单工件逻辑名。
 const CONCEPTS_ARTIFACT: &str = "concepts";

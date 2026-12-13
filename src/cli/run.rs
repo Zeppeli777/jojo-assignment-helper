@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use clap::Subcommand;
 use jojo_kernel::artifact::ArtifactStore;
 use jojo_kernel::react::{AgentEvent, EventBus};
 use jojo_llm::Usage;
@@ -19,8 +20,29 @@ use jojo_workflow::{
     AutoConfirm, CheckpointApprover, NodeDef, RunOutcome, WorkflowDefinition, WorkflowEngine,
 };
 
-use crate::{ArtifactsCmd, CliApprover};
+use super::common::CliApprover;
 use jojo_app::{Config, EngineOptions, Host};
+
+#[derive(Subcommand)]
+pub enum ArtifactsCmd {
+    /// 列出全部作业，或某作业的工件
+    Ls {
+        /// 作业 id（缺省列出全部作业）
+        id: Option<String>,
+    },
+    /// 打印工件内容（最新版，或指定文件名）
+    Show {
+        id: String,
+        /// 工件逻辑名（analysis）或文件名（01-analysis.md）
+        artifact: String,
+    },
+    /// 对比工件的相邻版本
+    Diff {
+        id: String,
+        /// 工件逻辑名（analysis）
+        name: String,
+    },
+}
 
 /// 从文件名推导作业 id（去扩展名，非法字符换 `_`）。
 fn id_from_path(path: &str) -> String {
