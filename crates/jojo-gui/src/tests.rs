@@ -139,6 +139,77 @@ fn shot_hook_is_disabled_by_default() {
     let _ = hook;
 }
 
+#[tokio::test]
+async fn bridge_finishes_after_last_token_and_accepts_a_second_turn() {
+    use crate::bridge::{Bridge, UiEvent};
+    use jojo_app::Host;
+    use jojo_llm::MockProvider;
+    let dir = tempfile::tempdir().unwrap();
+    let answers = [
+        "连续的分片不能拆成几条消息".repeat(360),
+        "第二轮的回复".to_string(),
+    ];
+    let host = Host::offline(
+        dir.path(),
+        MockProvider::with_replies("mock", answers.to_vec()).chunk_size(1),
+    );
+    let mut bridge = Bridge::start(host, egui::Context::default());
+    let mut conversation = new_conv();
+    for (i, answer) in answers.iter().enumerate() {
+        conversation.begin_turn("请解释", true);
+        bridge.submit("请解释");
+        loop {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(5), bridge.events.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let finished = matches!(&event, UiEvent::TurnFinished { error: None });
+            conversation.apply_session_event(event);
+            if finished {
+                break;
+            }
+        }
+        assert_eq!(conversation.lines.len(), (i + 1) * 2);
+        let last = conversation.lines.last().unwrap();
+        assert_eq!(&last.text, answer);
+        assert!(!last.streaming && !conversation.is_busy());
+    }
+}
+
+#[tokio::test]
+async fn reconfigure_stays_in_the_offline_workspace_and_preserves_the_script() {
+    use crate::bridge::{Bridge, UiCommand, UiEvent};
+    let dir = tempfile::tempdir().unwrap();
+    let host = jojo_app::Host::offline(
+        dir.path(),
+        jojo_llm::MockProvider::with_replies("mock", vec!["保留的脚本".into()]),
+    );
+    let mut bridge = Bridge::start(host, egui::Context::default());
+    bridge.send(UiCommand::Reconfigure);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut text = String::new();
+        loop {
+            match bridge.events.recv().await.unwrap() {
+                UiEvent::Reconfigured { provider, model } => {
+                    assert_eq!((provider.as_str(), model.as_str()), ("mock", "offline"));
+                    assert_eq!(bridge.active_host.borrow().workspace(), dir.path());
+                    bridge.submit("继续");
+                }
+                UiEvent::Agent(AgentEvent::Token(chunk)) => text.push_str(&chunk),
+                UiEvent::TurnFinished { error } => {
+                    assert!(error.is_none());
+                    assert_eq!(text, "保留的脚本");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[test]
 fn johnny_style_palettes_and_toggle() {
     use crate::theme::{ThemeMode, Tone};

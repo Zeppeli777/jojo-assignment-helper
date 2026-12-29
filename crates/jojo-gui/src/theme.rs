@@ -133,7 +133,10 @@ impl Tone {
                 Stroke::new(1.0, p.border_strong),
                 p.text_primary,
             ),
-            Self::Success => (p.status_success, Stroke::NONE, Color32::WHITE),
+            Self::Success => (p.status_success, Stroke::NONE, dark_ink),
+            Self::Error if p.surface_page == JnPalette::dark().surface_page => {
+                (p.status_error, Stroke::NONE, dark_ink)
+            }
             Self::Error => (p.status_error, Stroke::NONE, Color32::WHITE),
         }
     }
@@ -176,7 +179,8 @@ pub fn apply_visuals(ctx: &egui::Context, mode: ThemeMode) {
 
     visuals.widgets.active.bg_fill = p.brand_blue;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.border_strong);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    // egui 同时用 active 前景色绘制所有未指定颜色的 strong 文本。
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, p.text_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
     ctx.set_theme(egui_theme);

@@ -19,6 +19,10 @@ pub struct ShotHook {
 }
 
 impl ShotHook {
+    pub fn enabled(&self) -> bool {
+        self.path.is_some()
+    }
+
     pub fn from_env() -> Self {
         Self {
             path: std::env::var_os("JOJO_GUI_SHOT").map(std::path::PathBuf::from),

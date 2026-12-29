@@ -4,6 +4,7 @@
 
 mod app;
 mod bridge;
+mod panels;
 mod shot;
 #[cfg(test)]
 mod tests;
@@ -33,7 +34,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "jojo",
         options,
-        Box::new(move |cc| Ok(Box::new(app::JojoApp::new(cc, host)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::JojoApp::new(
+                cc,
+                host,
+                shot::ShotHook::from_env(),
+            )))
+        }),
     )
 }
 

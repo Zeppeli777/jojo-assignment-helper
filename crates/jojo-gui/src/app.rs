@@ -6,8 +6,10 @@
 use jojo_app::{AgentEvent, ApprovalPrompt, Decision, Host, SessionState};
 
 use crate::bridge::{Bridge, UiEvent};
+use crate::panels::{Panel, Task, Teaching, Workflow};
 use crate::theme::{self, ThemeMode, Tone};
 use crate::views;
+use jojo_app::work::{AssignmentSummary, WorkflowSnapshot};
 
 #[cfg(test)]
 pub use jojo_app::{LineRole, ToolStatus};
@@ -26,15 +28,18 @@ pub struct JojoApp {
     pub(crate) host: Host,
     /// 与 TUI 共用的统一会话状态机（消息流 / 工具卡片 / 审批弹窗 / 用量 / 忙碌态 / 提示）。
     pub(crate) session: SessionState,
-    pub(crate) assignments: Vec<String>,
-    pub(crate) selected_assignment: Option<String>,
-    pub(crate) selected_artifact: Option<(String, String)>,
+    pub(crate) panel: Panel,
+    pub(crate) assignments: Vec<AssignmentSummary>,
+    pub(crate) assignment: Option<WorkflowSnapshot>,
+    pub(crate) teaching: Teaching,
+    pub(crate) workflow: Workflow,
+    pub(crate) task: Option<Task>,
+    pub(crate) notice: Option<Result<String, String>>,
     pub(crate) input: String,
     /// 下一帧滚到底部（流式输出时保持可见）。
     pub(crate) stick_to_bottom: bool,
-    pub(crate) show_settings: bool,
     /// 自截图钩子（仅 `JOJO_GUI_SHOT` 设置时生效）。
-    shot: crate::shot::ShotHook,
+    pub(crate) shot: crate::shot::ShotHook,
     /// 自动提交的文本（`JOJO_GUI_AUTOSUBMIT`，仅视觉验收用）。
     autosubmit: Option<String>,
     /// 启动时注入一条假审批（`JOJO_GUI_DEMO_APPROVAL`，仅视觉验收用）。
@@ -44,35 +49,49 @@ pub struct JojoApp {
 }
 
 impl JojoApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, host: Host) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, host: Host, shot: crate::shot::ShotHook) -> Self {
         views::install_fonts(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let theme = ThemeMode::from_env();
         theme::apply_visuals(&cc.egui_ctx, theme);
 
-        let assignments = views::list_assignments(host.workspace());
+        let assignments = host.assignment_summaries().unwrap_or_default();
         let session = new_gui_session(host.provider_name(), host.model());
         let bridge = Bridge::start(host.clone(), cc.egui_ctx.clone());
-        Self {
+        let mut app = Self {
             bridge,
             host,
             session,
             assignments,
-            selected_assignment: None,
-            selected_artifact: None,
+            panel: Panel::Chat,
+            assignment: None,
+            teaching: Teaching::default(),
+            workflow: Workflow::default(),
+            task: None,
+            notice: None,
             input: String::new(),
             stick_to_bottom: true,
-            show_settings: false,
-            shot: crate::shot::ShotHook::from_env(),
+            shot,
             autosubmit: std::env::var("JOJO_GUI_AUTOSUBMIT").ok(),
             demo_approval: std::env::var_os("JOJO_GUI_DEMO_APPROVAL").is_some(),
             theme,
+        };
+        if let Some(id) = app.assignments.first().map(|s| s.id.clone()) {
+            app.select(&id);
         }
+        app
     }
 
     /// 归约后台事件（每帧 drain）。
     fn drain_events(&mut self) {
         while let Ok(event) = self.bridge.events.try_recv() {
+            if matches!(&event, UiEvent::Reconfigured { .. }) && !self.shot.enabled() {
+                self.host = self.bridge.active_host.borrow().clone();
+                self.session.reset(None);
+                if let Some(id) = self.assignment.as_ref().map(|d| d.meta.id.clone()) {
+                    self.select(&id);
+                }
+            }
             let should_scroll = matches!(
                 &event,
                 UiEvent::Agent(
@@ -90,16 +109,18 @@ impl JojoApp {
 
     pub(crate) fn submit(&mut self) {
         let text = self.input.trim().to_string();
-        if text.is_empty() || self.session.is_busy() {
+        if text.is_empty() || self.session.is_busy() || self.task.is_some() {
             return;
         }
         self.submit_text(text);
     }
 
     pub(crate) fn submit_text(&mut self, text: String) {
+        if self.task.is_some() || self.session.is_busy() {
+            return;
+        }
         self.input.clear();
-        self.selected_assignment = None;
-        self.selected_artifact = None;
+        self.panel = Panel::Chat;
         self.session.begin_turn(&text, true);
         self.stick_to_bottom = true;
         self.bridge.submit(text);
@@ -115,15 +136,12 @@ impl JojoApp {
     pub(crate) fn resolve_approval(&mut self, decision: Decision) {
         self.session.resolve_approval(decision);
     }
-
-    pub(crate) fn refresh_assignments(&mut self) {
-        self.assignments = views::list_assignments(self.host.workspace());
-    }
 }
 
 impl eframe::App for JojoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
+        self.drain_work();
         if self.demo_approval && self.session.pending_approval.is_none() {
             self.demo_approval = false;
             let (reply, _rx) = tokio::sync::oneshot::channel();
@@ -143,95 +161,24 @@ impl eframe::App for JojoApp {
         }
         self.render_top_bar(ui);
         self.render_sidebar(ui);
-        self.render_input(ui);
-        self.render_conversation(ui);
+        if self.panel == Panel::Chat {
+            self.render_input(ui);
+            self.render_conversation(ui);
+        } else {
+            self.render_panel(ui);
+        }
         // 弹窗类以 Context 为载体（egui 0.37：Window/Modal::show(ctx, ..)）
         let ctx = ui.ctx().clone();
         self.render_approval(&ctx);
-        self.render_settings(&ctx);
 
         if self.stick_to_bottom {
             self.stick_to_bottom = false;
         }
-        self.shot.tick(&ui.ctx().clone());
+        self.shot.tick(ui.ctx());
     }
 }
 
 impl JojoApp {
-    fn render_top_bar(&mut self, ui: &mut egui::Ui) {
-        let p = self.theme.palette();
-        let frame = egui::Frame::new()
-            .fill(p.surface_card)
-            .stroke(egui::Stroke::new(1.0, p.border_default))
-            .inner_margin(egui::Margin::symmetric(14, 8));
-        egui::Panel::top("top")
-            .exact_size(46.0)
-            .frame(frame)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    theme::draw_jn_mark(ui, 26.0, &p);
-                    ui.label(
-                        egui::RichText::new("jojo")
-                            .size(18.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    theme::jn_tag(
-                        ui,
-                        &format!(
-                            "★ {} · {}",
-                            self.session.provider_label, self.session.model_label
-                        ),
-                        Tone::Blue,
-                        &p,
-                    );
-                    let ws_name = self
-                        .host
-                        .workspace()
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("workspace");
-                    ui.label(
-                        egui::RichText::new(format!("工作区 {ws_name}"))
-                            .small()
-                            .color(p.text_secondary),
-                    );
-                    if self.session.usage.total_tokens > 0 {
-                        theme::jn_tag(ui, &self.session.usage.format_compact(), Tone::Gold, &p);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let theme_label = match self.theme {
-                            ThemeMode::Light => "深色",
-                            ThemeMode::Dark => "浅色",
-                        };
-                        if theme::jn_small_pill_button(ui, theme_label, Tone::Ghost, &p).clicked() {
-                            let next = self.theme.toggle();
-                            let ctx = ui.ctx().clone();
-                            self.set_theme(&ctx, next);
-                        }
-                        if theme::jn_small_pill_button(ui, "设置", Tone::Ghost, &p).clicked() {
-                            self.show_settings = true;
-                        }
-                        if theme::jn_small_pill_button(ui, "新会话", Tone::Ghost, &p).clicked() {
-                            self.session.reset(None);
-                            self.bridge.reset();
-                        }
-                        if self.session.is_busy() {
-                            if theme::jn_small_pill_button(ui, "取消", Tone::Error, &p).clicked()
-                            {
-                                self.bridge.cancel();
-                                self.session.cancel_turn();
-                            }
-                            theme::jn_tag(ui, "思考中…", Tone::Gold, &p);
-                            ui.spinner();
-                        } else {
-                            theme::jn_tag(ui, "空闲", Tone::Ghost, &p);
-                        }
-                    });
-                });
-            });
-    }
-
     fn render_input(&mut self, ui: &mut egui::Ui) {
         let p = self.theme.palette();
         let frame = egui::Frame::new()
@@ -257,7 +204,7 @@ impl JojoApp {
                     ThemeMode::Dark => Tone::Gold,
                 };
                 if ui
-                    .add_enabled_ui(!self.session.is_busy(), |ui| {
+                    .add_enabled_ui(!self.session.is_busy() && self.task.is_none(), |ui| {
                         theme::jn_pill_button(ui, "★ 发送", cta_tone, &p)
                     })
                     .inner
