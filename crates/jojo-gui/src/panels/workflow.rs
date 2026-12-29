@@ -178,7 +178,7 @@ pub fn render(
 
     if app.workflow.draft.is_some() || app.assignment.is_none() {
         let can_return = app.assignment.is_some();
-        let short = f32::from(viewport.height) < 470.0;
+        let short = f32::from(viewport.height) < 520.0;
         let (id_input, title_input, source_input) = app.workflow.ensure_inputs(short, window, cx);
         let ready = !busy
             && app
@@ -268,7 +268,7 @@ fn render_draft_form(
     p: &JnPalette,
     cx: &mut Context<JojoApp>,
 ) -> Div {
-    let source_height = if short { 95.0 } else { 220.0 };
+    let source_height = if short { 84.0 } else { 220.0 };
 
     let mut actions = div().flex().flex_wrap().items_center().gap_2();
     let run_btn = jn_pill_button("wf-run-btn", "开始运行 · Run", Tone::Navy, p)
@@ -304,7 +304,7 @@ fn render_draft_form(
         .w_full()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(if short { 8.0 } else { 12.0 }))
         .child(
             div()
                 .text_size(px(17.0))

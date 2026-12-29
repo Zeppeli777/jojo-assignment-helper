@@ -25,6 +25,7 @@ pub fn render(app: &JojoApp, p: &JnPalette, cx: &mut Context<JojoApp>) -> AnyEle
     div()
         .id("settings-scroll")
         .size_full()
+        .min_h(px(0.0))
         .overflow_y_scroll()
         .p(px(20.0))
         .flex()

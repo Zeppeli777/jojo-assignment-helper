@@ -98,11 +98,23 @@ impl ChatState {
         cx: &mut Context<JojoApp>,
     ) -> AnyElement {
         self.sync_from_app(app, window, cx);
-        let conversation = self.render_conversation(app, p, window, cx);
-        let input_bar = self.render_input_bar(app, p, cx);
+        let short = f32::from(window.viewport_size().height) < 520.0;
+        let panel_w = (f32::from(window.viewport_size().width)
+            - if crate::panels::navigation::is_compact(window) {
+                0.0
+            } else {
+                204.0
+            })
+        .max(0.0);
+        let conversation = self.render_conversation(app, p, short, panel_w, window, cx);
+        let input_bar = self.render_input_bar(app, p, short, panel_w, cx);
 
         div()
-            .size_full()
+            .w(px(panel_w))
+            .h_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .overflow_hidden()
             .flex()
             .flex_col()
             .bg(p.surface_page)
@@ -115,6 +127,8 @@ impl ChatState {
         &mut self,
         app: &JojoApp,
         p: &JnPalette,
+        short: bool,
+        panel_w: f32,
         window: &mut Window,
         cx: &mut Context<JojoApp>,
     ) -> AnyElement {
@@ -180,18 +194,27 @@ impl ChatState {
             ));
         }
 
+        let pad_x = if short { 12.0 } else { 18.0 };
+        let pad_y = if short { 8.0 } else { 14.0 };
         div()
             .id("chat-scroll")
+            .w(px(panel_w))
+            .min_w(px(0.0))
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(18.0))
-            .py(px(14.0))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(children)
+            .child(
+                div()
+                    .w(px(panel_w))
+                    .min_w(px(0.0))
+                    .px(px(pad_x))
+                    .py(px(pad_y))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(children),
+            )
             .into_any_element()
     }
 
@@ -199,6 +222,8 @@ impl ChatState {
         &self,
         app: &JojoApp,
         p: &JnPalette,
+        short: bool,
+        panel_w: f32,
         cx: &mut Context<JojoApp>,
     ) -> AnyElement {
         let disabled = app.session.is_busy() || app.task.is_some();
@@ -208,21 +233,30 @@ impl ChatState {
         };
         let input_entity = self.input.clone();
         let input_for_click = self.input.clone();
+        let input_h = if short { 52.0 } else { 64.0 };
+        let pad_x = if short { 12.0 } else { 14.0 };
+        let pad_y = if short { 8.0 } else { 10.0 };
 
         div()
-            .w_full()
+            .w(px(panel_w))
+            .min_w(px(0.0))
             .flex_none()
+            .overflow_hidden()
             .bg(p.surface_card)
             .border_t_1()
             .border_color(p.border_default)
-            .px(px(14.0))
-            .py(px(10.0))
+            .px(px(pad_x))
+            .py(px(pad_y))
             .flex()
             .flex_col()
             .gap(px(6.0))
             .child(
                 div()
-                    .w_full()
+                    .w(px((panel_w - pad_x * 2.0).max(0.0)))
+                    .min_w(px(0.0))
+                    .h(px(input_h))
+                    .flex()
+                    .flex_col()
                     .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                         let composing = input_entity
                             .update(cx, |s, cx| s.marked_text_range(window, cx).is_some());
@@ -248,7 +282,7 @@ impl ChatState {
                             }
                         }
                     }))
-                    .child(Input::new(&self.input).h(px(64.0)).disabled(disabled)),
+                    .child(Input::new(&self.input).h(px(input_h)).disabled(disabled)),
             )
             .child(
                 div()

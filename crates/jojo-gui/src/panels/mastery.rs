@@ -95,15 +95,20 @@ fn ensure_input_state(
     window: &mut Window,
     cx: &mut Context<JojoApp>,
 ) -> Entity<InputState> {
-    let entity = if let Some(existing) = app.mastery.input_state.clone() {
-        existing
+    let (entity, created) = if let Some(existing) = app.mastery.input_state.clone() {
+        (existing, false)
     } else {
         let initial = app.mastery.input.clone();
         let state = cx.new(|cx| {
-            InputState::new(window, cx)
+            let s = InputState::new(window, cx)
                 .multi_line(true)
-                .placeholder("写下你的解释，Ctrl + Enter 发送…")
-                .default_value(initial)
+                .rows(2)
+                .placeholder("写下你的解释，Ctrl + Enter 发送…");
+            if initial.is_empty() {
+                s
+            } else {
+                s.default_value(initial)
+            }
         });
         let sub = cx.subscribe(&state, |this, entity, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -113,11 +118,13 @@ fn ensure_input_state(
         });
         app.mastery.input_state = Some(state.clone());
         app.mastery.input_sub = Some(sub);
-        state
+        (state, true)
     };
     if app.mastery.clear_input_widget {
         app.mastery.clear_input_widget = false;
-        entity.update(cx, |s, cx| s.set_value("", window, cx));
+        if !created {
+            entity.update(cx, |s, cx| s.set_value("", window, cx));
+        }
     }
     entity
 }
@@ -203,6 +210,7 @@ pub fn render(
         let body_col = render_body(app, p, window, cx);
         div()
             .flex_1()
+            .min_w(px(0.0))
             .min_h(px(0.0))
             .w_full()
             .flex()
@@ -335,6 +343,9 @@ fn render_controls(
             .child(
                 div()
                     .min_w(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(p.text_primary)
@@ -638,19 +649,37 @@ fn render_coach(
         None
     };
 
+    let vp = window.viewport_size();
+    let short = f32::from(vp.height) < 520.0;
+    let input_h = if short { 52.0 } else { 72.0 };
+    let win_w = f32::from(vp.width);
+    let pad_x = if win_w > 800.0 { 20.0 } else { 12.0 };
+    let panel_w = (win_w
+        - if crate::panels::navigation::is_compact(window) {
+            0.0
+        } else {
+            204.0
+        })
+    .max(0.0);
+    let content_w = (panel_w - pad_x * 2.0).max(0.0);
+    let sidebar_w = (content_w * 0.24).clamp(185.0, 270.0);
+    let coach_w = (content_w - 12.0 - sidebar_w - 30.0).max(0.0);
+
     let messages_content: AnyElement = if let Some(turns) = turns {
         div()
             .w_full()
+            .min_w(px(0.0))
             .flex()
             .flex_col()
-            .gap_2()
-            .children(turns.iter().map(|turn| render_bubble(turn, p)))
+            .gap(px(if short { 6.0 } else { 8.0 }))
+            .children(turns.iter().map(|turn| render_bubble(turn, short, p)))
             .when_some(streaming, |el, text| {
                 el.child(render_bubble(
                     &Turn {
                         role: TurnRole::Coach,
                         text,
                     },
+                    short,
                     p,
                 ))
             })
@@ -673,17 +702,23 @@ fn render_coach(
 
         Some(
             div()
-                .w_full()
+                .w(px(coach_w))
+                .min_w(px(0.0))
                 .flex_none()
-                .pt_2()
+                .overflow_hidden()
+                .pt(px(if short { 6.0 } else { 8.0 }))
                 .border_t_1()
                 .border_color(p.border_default)
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(px(if short { 6.0 } else { 8.0 }))
                 .child(
                     div()
-                        .w_full()
+                        .w(px(coach_w))
+                        .min_w(px(0.0))
+                        .h(px(input_h))
+                        .flex()
+                        .flex_col()
                         .rounded(px(8.0))
                         .capture_key_down(cx.listener(
                             move |this, ev: &KeyDownEvent, window, cx| {
@@ -701,7 +736,7 @@ fn render_coach(
                                 }
                             },
                         ))
-                        .child(Input::new(&input_entity).h(px(72.0))),
+                        .child(Input::new(&input_entity).h(px(input_h))),
                 )
                 .child(
                     div()
@@ -740,25 +775,27 @@ fn render_coach(
     div()
         .flex_1()
         .min_h(px(0.0))
-        .w_full()
+        .w(px(coach_w))
+        .min_w(px(0.0))
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(if short { 6.0 } else { 8.0 }))
         .overflow_hidden()
         .child(
             div()
                 .id(("mastery-conversation-scroll", selected))
                 .flex_1()
                 .min_h(px(0.0))
-                .w_full()
+                .w(px(coach_w))
+                .min_w(px(0.0))
                 .overflow_y_scroll()
-                .child(messages_content),
+                .child(div().w(px(coach_w)).min_w(px(0.0)).child(messages_content)),
         )
         .when_some(input_area, |el, area| el.child(area))
         .into_any_element()
 }
 
-fn render_bubble(turn: &Turn, p: &JnPalette) -> AnyElement {
+fn render_bubble(turn: &Turn, short: bool, p: &JnPalette) -> AnyElement {
     let user = turn.role == TurnRole::User;
     let role_label = if user { "你" } else { "费曼教练" };
     let text = if user {
@@ -769,10 +806,11 @@ fn render_bubble(turn: &Turn, p: &JnPalette) -> AnyElement {
 
     div()
         .w_full()
+        .min_w(px(0.0))
         .rounded(px(10.0))
         .bg(if user { p.user_tint } else { p.surface_subtle })
-        .px(px(14.0))
-        .py(px(10.0))
+        .px(px(if short { 10.0 } else { 14.0 }))
+        .py(px(if short { 6.0 } else { 10.0 }))
         .flex()
         .flex_col()
         .gap_1()
@@ -786,6 +824,7 @@ fn render_bubble(turn: &Turn, p: &JnPalette) -> AnyElement {
         .child(
             div()
                 .w_full()
+                .min_w(px(0.0))
                 .text_size(px(14.0))
                 .text_color(p.text_primary)
                 .child(text.to_owned()),
