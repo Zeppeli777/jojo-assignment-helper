@@ -13,6 +13,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, error::TryRecvError};
 use crate::app::JojoApp;
 use crate::theme::{self, JnPalette, Tone};
 pub(crate) use mastery::Mastery;
+pub(crate) use mastery::Page;
+pub(crate) use teach::ImageView;
 pub(crate) use teach::Teaching;
 pub(crate) use workflow::Workflow;
 

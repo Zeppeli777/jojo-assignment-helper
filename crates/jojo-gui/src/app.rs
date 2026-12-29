@@ -161,6 +161,9 @@ impl eframe::App for JojoApp {
             self.input = text;
             self.submit();
         }
+        if self.shot.enabled() && self.prepare_shot(ui) {
+            return;
+        }
         self.render_top_bar(ui);
         self.render_sidebar(ui);
         if self.panel == Panel::Chat {

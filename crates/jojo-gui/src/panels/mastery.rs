@@ -391,6 +391,33 @@ mod tests {
     use jojo_app::{Concept, ConceptResult};
 
     #[test]
+    fn mastery_states_and_concept_switching() {
+        let (host, _dir) = crate::shot::demo::workspace().unwrap();
+        let snapshot = host.mastery_snapshot(crate::shot::demo::ID).unwrap();
+        let mut model = Mastery::default();
+        model.load(snapshot, 5);
+        for (idx, status, keyword) in [
+            (0, "已讲通", "带限"),
+            (1, "待复习", "易错点"),
+            (2, "已讲通", "频点间距"),
+        ] {
+            model.page = Page::Report;
+            model.select(idx);
+            assert_eq!(model.page, Page::Card);
+            assert_eq!(model.status(idx).0, status);
+            assert!(
+                model.snapshot.cards[model.selected]
+                    .as_ref()
+                    .unwrap()
+                    .contains(keyword)
+            );
+        }
+        model.select(100);
+        assert_eq!(model.selected, 2);
+        assert!(model.snapshot.report.unwrap().contains("2 个"));
+    }
+
+    #[test]
     fn coach_follows_active_concept_without_duplicate_chunk_or_stale_input() {
         let mut model = Mastery::default();
         let concept = Concept {

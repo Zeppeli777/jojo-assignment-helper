@@ -133,10 +133,9 @@ fn summarize_args_compacts_and_truncates() {
 
 #[test]
 fn shot_hook_is_disabled_by_default() {
-    // 不设置 JOJO_GUI_SHOT 时不应触发截图/关窗
-    // （环境变量可能被 CI 设置，这里只断言结构可用）
-    let hook = crate::shot::ShotHook::from_env();
-    let _ = hook;
+    let hook = crate::shot::ShotHook::default();
+    assert!(!hook.enabled());
+    assert_eq!(hook.window_size(), [1180., 780.]);
 }
 
 #[tokio::test]
