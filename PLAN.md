@@ -75,7 +75,7 @@
 - [ ] **M5-2** 移植 final-project 的 React dashboard。
 - [ ] **M5-3**（工件量大了再上）rusqlite 索引。
 
-## M6 — GUI 桌面端（egui，2026-11-04 新增）
+## M6 — GUI 桌面端（GPUI，2026-11-04 新增，2026-12-29 迁移至 GPUI）
 
 > 目标：内核只留一份，前端可插拔——CLI / TUI / GUI 都是薄壳。参考 Codex 的分层思路，
 > 但本轮走**进程内**（IPC 留到 M5 的 REST/WS）。
@@ -84,15 +84,15 @@
   `ChannelApprover`（审批通道，TUI/GUI 共用）、`Host`（chat agent / workflow 引擎 /
   教学会话 / 费曼会话的统一装配）。CLI 与 TUI 已改为调用它，装配逻辑不再重复。
   `work_channel` 串行处理教学确认、流水线和费曼会话，每个请求独立收取事件和审批回执。`Host` 提供作业列表、三个业务快照、图片、工件原文与跨版本逐行 Diff 的只读查询。
-- [x] **G1 GUI 骨架（egui/eframe 0.37）**：`jojo-gui` crate；后台 tokio runtime +
-  命令/事件通道 + 帧驱动；会话面板（流式 token、工具卡片）、审批弹窗（批准/拒绝/
-  编辑参数）、作业列表、设置面板、CJK 字体加载；`JOJO_GUI_SHOT` 自截图钩子做视觉验收。
+- [x] **G1 GUI 骨架（GPUI 0.2.2 + gpui-component 0.5.1）**：`jojo-gui` crate；后台 tokio runtime +
+  命令/事件通道 + `cx.spawn` 异步唤醒；会话面板（流式 token、工具卡片、多行输入与 IME 保护）、审批弹窗（批准/拒绝/
+  编辑参数）、作业列表、设置面板、中文字体回退（DirectWrite / CoreText / fontconfig）；`JOJO_GUI_SHOT` 自截图钩子做视觉验收。
 - [x] **G2 教学面板**。步骤列表、断点与确认进度，标注截图和轨迹图等比缩放，多帧历史回放。桌面端只读取教学材料，确认「我做好了」时校验当前步骤并持久化。支持旧工件、仅文字步骤和 CLI 回放。
 - [x] **G3 作业面板**。原始要求、Phase 与节点状态、工件版本、Markdown / 原文 / 逐行 Diff、启动与恢复、批准 / 拒绝并暂停 / 查看差异。卡点落盘后才请求审批，恢复时重新确认，避免重跑已完成节点。旧作业按阶段、游标与工件找回待批节点。审批期间产物或输入工件变动须重新审阅，过期的窗口不能覆盖已归档状态。
 - [x] **G4 概念掌握面板**。逐概念状态与进度、费曼流式追问和提前总结、概念卡切换、掌握度报告。按轮次保存结构化判定，避免中途退出后混入上轮卡片。
 - [ ] **G5（可选）**：Host 事件序列化走 WebSocket，供 M5 的 web dashboard 复用。
 
-**桌面端离线验收**见 [README](README.md#m6-桌面端与离线验收)。`JOJO_GUI_SHOT` 目录模式在临时工作区内用脚本化 MockProvider 构造作业、修订和教学材料，逐场景捕获本应用的帧缓冲。浅色常规与深色紧凑各 16 张，覆盖五个面板、缩放、轨迹、回放、Markdown、Diff、卡片、报告和空状态。没有调用真实桌面后端或外部模型服务。
+**桌面端离线验收**见 [README](README.md#m6-桌面端与离线验收)。`JOJO_GUI_SHOT` 目录模式在临时工作区内用脚本化 MockProvider 构造作业、修订和教学材料，逐场景捕获本应用窗口客户端区域（Windows 使用 `PrintWindow` + `PW_RENDERFULLCONTENT`）。浅色常规与深色紧凑各 16 张，覆盖五个面板、缩放、轨迹、回放、Markdown、Diff、卡片、报告和空状态。没有调用真实桌面后端或外部模型服务。
 
 ## 横切约定
 
@@ -104,7 +104,7 @@
 
 ## 当前状态
 
-- ✅ **2026-12-29 · M6 G0–G4 与 M1-7 已完成**。Windows 本地格式、严格 Clippy 和工作区测试全绿，**415 通过，0 失败，0 忽略**。其中 `jojo-app` 43 项（33 单测 + 10 集成）、`jojo-gui` 23 项、CLI 进程回归 5 项、TUI 14 项、Anthropic 本地协议 8 项。完成两套共 32 张自截图检查。
+- ✅ **2026-12-29 · M6 G0–G4（已迁移至 GPUI 0.2.2 + gpui-component 0.5.1）与 M1-7 已完成**。Windows 本地格式、严格 Clippy 和工作区测试全绿，**420 通过，0 失败，0 忽略**。其中 `jojo-app` 43 项（33 单测 + 10 集成）、`jojo-gui` 28 项、CLI 进程回归 5 项、TUI 14 项、Anthropic 本地协议 8 项。完成 GPUI 16 场景离线自截图检查。
 - 可选后续包括 M5 的 REST 与 Dashboard、G5 的 WebSocket 事件传输及 M3-6 的 docx 导出。
 
 ### 历史里程碑

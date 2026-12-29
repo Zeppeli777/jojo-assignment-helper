@@ -15,8 +15,7 @@ use jojo_app::{Decision, LineRole, ToolCard, ToolStatus};
 
 use crate::app::JojoApp;
 use crate::components::{
-    jn_accent_card, jn_card, jn_empty, jn_mark, jn_markdown, jn_pill_button, jn_small_pill_button,
-    jn_tag,
+    jn_accent_card, jn_card, jn_mark, jn_markdown, jn_pill_button, jn_small_pill_button, jn_tag,
 };
 use crate::panels::PanelAction;
 use crate::theme::{JnPalette, ThemeMode, Tone};
@@ -697,19 +696,6 @@ pub fn should_submit_on_enter(
         return false;
     }
     !shift || control || platform
-}
-
-/// 渲染会话流占位视图（保留供 Foundation `app.rs` 在 Phase 2C 接线前编译）。
-pub fn render_stub(p: &JnPalette) -> AnyElement {
-    div()
-        .size_full()
-        .p_4()
-        .child(jn_empty(
-            "会话面板",
-            "ChatState 已就绪，待 Phase 2C 在 app.rs 接入实体。",
-            p,
-        ))
-        .into_any_element()
 }
 
 #[cfg(test)]

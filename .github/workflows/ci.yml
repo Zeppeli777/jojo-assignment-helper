@@ -24,15 +24,18 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # GUI（egui/eframe）与 reqwest default-tls 在 Linux 上编译需要系统开发库
+      # GUI（GPUI）与 reqwest default-tls 在 Linux 上编译需要系统开发库
       - name: 安装 GUI 系统依赖（Linux）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev \
-            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev \
-            libxi-dev libgl1-mesa-dev libwayland-dev
+            pkg-config gcc g++ clang libssl-dev libzstd-dev \
+            libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev \
+            libvulkan1 mesa-vulkan-drivers libasound2-dev
 
       - name: 格式检查
         run: cargo fmt --all -- --check

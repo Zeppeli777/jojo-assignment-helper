@@ -138,22 +138,7 @@ fn send_explanation(app: &mut JojoApp, window: &mut Window, cx: &mut Context<Joj
     }
 }
 
-/// 占位入口（保留以兼容未接线前的 `app.rs`）。
-#[allow(dead_code)]
-pub fn render_stub(p: &JnPalette) -> AnyElement {
-    div()
-        .size_full()
-        .p_4()
-        .child(jn_empty(
-            "准备好讲解了吗？",
-            "开始练习会从作业正文抽取概念。若还没有正文，请先运行作业流水线。",
-            p,
-        ))
-        .into_any_element()
-}
-
 /// 渲染 G4 概念掌握面板。
-#[allow(dead_code)] // 由集成步骤在 `app.rs` 接入
 pub fn render(
     app: &mut JojoApp,
     p: &JnPalette,

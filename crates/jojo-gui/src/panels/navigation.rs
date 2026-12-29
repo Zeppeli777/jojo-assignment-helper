@@ -23,13 +23,7 @@ pub fn is_compact(window: &Window) -> bool {
     f32::from(window.viewport_size().width) < COMPACT_BREAKPOINT_PX
 }
 
-/// 顶栏渲染（兼容 Foundation `app.rs` 当前签名）。
-pub fn render_top_bar(app: &JojoApp, p: &JnPalette, cx: &mut Context<JojoApp>) -> AnyElement {
-    render_top_bar_inner(app, p, true, cx)
-}
-
 /// 顶栏渲染（传入 `Window` 以按实际视口宽度 `> 580px` 决定是否展示 token 用量徽章）。
-#[allow(dead_code)] // 供 Phase 2C app.rs 集成调用
 pub fn render_top_bar_with_window(
     app: &JojoApp,
     p: &JnPalette,

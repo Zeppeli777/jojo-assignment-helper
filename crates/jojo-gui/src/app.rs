@@ -3,7 +3,10 @@
 //! 这一层负责持有各面板状态、消费 `UiEvent` / `WorkEvent`（经由 GPUI `cx.spawn` 异步唤醒）、
 //! 并路由 [`PanelAction`] 到具体操作。
 
-use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
+use gpui::{
+    Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
 use jojo_app::work::{AssignmentSummary, WorkCommand, WorkEvent, WorkOutcome, WorkflowSnapshot};
 use jojo_app::{AgentEvent, ApprovalPrompt, Decision, Host, SessionState};
 use tokio::sync::mpsc::error::TryRecvError;
@@ -25,7 +28,6 @@ pub fn new_gui_session(provider: impl Into<String>, model: impl Into<String>) ->
 }
 
 /// GUI 主视图实体。
-#[allow(dead_code)] // 完整 Phase 2B 字段与方法，供并行面板作者直接使用
 pub struct JojoApp {
     pub bridge: Bridge,
     pub host: Host,
@@ -37,6 +39,8 @@ pub struct JojoApp {
     pub teaching: Teaching,
     pub workflow: Workflow,
     pub mastery: Mastery,
+    pub chat: Option<panels::chat::ChatState>,
+    pub compact_picker_open: bool,
     pub task: Option<Task>,
     pub notice: Option<Result<String, String>>,
     /// 下一帧滚到底部（流式输出时保持可见）。
@@ -51,7 +55,6 @@ pub struct JojoApp {
     pub theme: ThemeMode,
 }
 
-#[allow(dead_code)] // 完整 Phase 2B 编排接口
 impl JojoApp {
     pub fn new(host: Host, shot: ShotHook, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = ThemeMode::from_env();
@@ -76,6 +79,7 @@ impl JojoApp {
             .detach();
         }
 
+        let chat = panels::chat::ChatState::new(window, cx);
         let mut app = Self {
             bridge,
             host,
@@ -86,6 +90,8 @@ impl JojoApp {
             teaching: Teaching::default(),
             workflow: Workflow::default(),
             mastery: Mastery::default(),
+            chat: Some(chat),
+            compact_picker_open: false,
             task: None,
             notice: None,
             stick_to_bottom: true,
@@ -292,6 +298,7 @@ impl JojoApp {
             PanelAction::SwitchPanel(panel) => self.panel = panel,
             PanelAction::SelectAssignment(id) => {
                 if !self.busy() {
+                    self.compact_picker_open = false;
                     self.select(&id);
                     if matches!(self.panel, Panel::Chat | Panel::Settings) {
                         self.panel = Panel::Workflow;
@@ -333,33 +340,77 @@ impl JojoApp {
 }
 
 impl Render for JojoApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drain_work();
+        if self.shot.enabled() && crate::shot::prepare_shot(self, window, cx) {
+            return div().into_any_element();
+        }
+
         let p = self.theme.palette();
+        let compact = panels::navigation::is_compact(window);
+        let top_bar = panels::navigation::render_top_bar_with_window(self, &p, window, cx);
+
         let body = match self.panel {
-            Panel::Chat => panels::chat::render_stub(&p),
-            Panel::Teach => panels::teach::render_stub(&p),
-            Panel::Workflow => panels::workflow::render_stub(&p),
-            Panel::Mastery => panels::mastery::render_stub(&p),
-            Panel::Settings => panels::settings::render_stub(&p),
+            Panel::Chat => {
+                let mut chat = self.chat.take().expect("ChatState must be initialized");
+                let el = chat.render(self, &p, window, cx);
+                self.chat = Some(chat);
+                self.stick_to_bottom = false;
+                el
+            }
+            Panel::Teach => panels::teach::render(self, &p, window, cx),
+            Panel::Workflow => panels::workflow::render(self, &p, window, cx),
+            Panel::Mastery => panels::mastery::render(self, &p, window, cx),
+            Panel::Settings => panels::settings::render(self, &p, cx),
+        };
+
+        let approval_modal = {
+            let mut chat = self.chat.take().expect("ChatState must be initialized");
+            let modal = chat.render_approval_modal(self, &p, window, cx);
+            self.chat = Some(chat);
+            modal
+        };
+
+        let layout = if compact {
+            let nav = panels::navigation::render_compact_nav(
+                self,
+                &p,
+                self.compact_picker_open,
+                |this, _, cx| {
+                    this.compact_picker_open = !this.compact_picker_open;
+                    cx.notify();
+                },
+                cx,
+            );
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_col()
+                .child(nav)
+                .child(div().flex_1().min_h(px(0.0)).w_full().child(body))
+        } else {
+            let sidebar = panels::navigation::render_sidebar(self, &p, cx);
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .flex_row()
+                .child(sidebar)
+                .child(div().flex_1().min_w(px(0.0)).h_full().child(body))
         };
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.surface_page)
             .text_color(p.text_primary)
             .font_family(cjk_font_family())
-            .child(panels::navigation::render_top_bar(self, &p, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_row()
-                    .child(panels::navigation::render_sidebar(self, &p, cx))
-                    .child(div().flex_1().min_w(px(0.0)).h_full().child(body)),
-            )
+            .child(top_bar)
+            .child(layout)
+            .when_some(approval_modal, |el, modal| el.child(modal))
+            .into_any_element()
     }
 }

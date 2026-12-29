@@ -387,16 +387,6 @@ impl Document {
             }),
         ))
     }
-
-    #[allow(dead_code)] // 保留 Foundation stub 接口以防外部引用
-    pub fn show_stub(&self, p: &JnPalette) -> AnyElement {
-        jn_empty(
-            "工件阅读器",
-            "Phase 2B 将在此渲染 Markdown / 原文 / 版本 Diff。",
-            p,
-        )
-        .into_any_element()
-    }
 }
 
 /// 渲染可选中的等宽原文（使用长度足够的反引号围栏避免误解析内嵌 Markdown）。

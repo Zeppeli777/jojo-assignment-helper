@@ -119,22 +119,7 @@ impl Teaching {
     }
 }
 
-/// 占位入口（保留以兼容未接线前的 `app.rs`）。
-#[allow(dead_code)]
-pub fn render_stub(p: &JnPalette) -> AnyElement {
-    div()
-        .size_full()
-        .p_4()
-        .child(jn_empty(
-            "还没有教学步骤",
-            "完成规划后，可从 plan 或 analysis 工件中的编号列表开始跟做。",
-            p,
-        ))
-        .into_any_element()
-}
-
 /// 渲染 G2 跟做教学面板。
-#[allow(dead_code)] // 由集成步骤在 `app.rs` 接入
 pub fn render(
     app: &mut JojoApp,
     p: &JnPalette,

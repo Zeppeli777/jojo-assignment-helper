@@ -553,7 +553,10 @@ mod tests {
             target_url: None,
         };
         let report = inspect_json(&entries, &args, &ch).unwrap();
-        assert_eq!(report.referenced_keys, vec!["student.name", "student.id"]);
+        // `serde_json` map 顺序随 workspace 是否启用 `preserve_order` 变化，这里按集合语义排序断言。
+        let mut sorted_keys = report.referenced_keys.clone();
+        sorted_keys.sort();
+        assert_eq!(sorted_keys, vec!["student.id", "student.name"]);
         assert!(!report.has_secret());
 
         let hydrated = hydrate_json(&entries, &args, &ch).unwrap();

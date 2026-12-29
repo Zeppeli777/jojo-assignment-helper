@@ -187,14 +187,6 @@ pub fn settings_rows(
     ]
 }
 
-/// 兼容 Foundation `app.rs` 当前调用签名（Phase 2C 可直接切换为 `settings::render(self, &p, cx)`）。
-pub fn render_stub(p: &JnPalette) -> AnyElement {
-    jn_card(p)
-        .m_4()
-        .child("设置面板已就绪，待 Phase 2C 在 app.rs 接入 settings::render。")
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

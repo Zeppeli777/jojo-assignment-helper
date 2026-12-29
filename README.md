@@ -11,7 +11,7 @@
 ## English Summary
 
 **jojo-assignment-helper** is a Rust homework agent with a shared kernel. The CLI,
-ratatui TUI and egui desktop app use the same provider, tool approval and artifact
+ratatui TUI and GPUI desktop app use the same provider, tool approval and artifact
 infrastructure. The desktop app runs in process and requires no server.
 
 - **Workflow** — plan, solve and review an assignment, with one optional revision
@@ -42,7 +42,7 @@ cargo workspace：7 个库 crate + 2 个二进制（`jojo`、`jojo-gui`）。
 | `jojo-mastery` | 费曼教练、单次批量概念卡、零 token 本地掌握度报告 |
 | `jojo-tui` | ratatui 前端：流式会话 / 工具卡片 / 审批弹窗（y/a/n/e） / `/reset` |
 | `jojo-app` | 配置、模型与审批装配，`Host` 只读快照、会话和作业命令/事件、逐行 Diff 与教练状态 |
-| `jojo-gui` | egui/eframe 桌面端，会话、跟做教学、作业流水线、概念掌握、设置和离线自截图 |
+| `jojo-gui` | GPUI（`gpui 0.2.2` + `gpui-component 0.5.1`）桌面端，会话、跟做教学、作业流水线、概念掌握、设置和离线自截图 |
 | `src/`（bin `jojo`） | CLI 二进制入口 |
 
 ## 快速开始
@@ -50,7 +50,7 @@ cargo workspace：7 个库 crate + 2 个二进制（`jojo`、`jojo-gui`）。
 根目录自带 `jojo.toml`（默认直连本机 Magpie 网关 `http://127.0.0.1:3425/v1`，模型 `minimax-code/MiniMax-M3.1-Flash`，免 key 开箱即用；也可放全局 `~/.jojo/config.toml`）。
 
 ```bash
-cargo run -p jojo-gui                   # 桌面 GUI（egui，和 CLI/TUI 共用同一个内核）
+cargo run -p jojo-gui                   # 桌面 GUI（GPUI，和 CLI/TUI 共用同一个内核）
 
 cargo run -- ask "读取 Cargo.toml 总结"   # 单次问答（默认启用工具 + 流式输出，用完即走）
 cargo run -- ask -y "跑一下 cargo test"  # 自动放行非只读工具（危险黑名单仍硬拦）
@@ -100,7 +100,7 @@ agent 模式默认挂载工具：read / write / patch / shell / search / web_fet
 
 ### 复现桌面截图
 
-在已安装依赖的 Windows 开发环境下，可用以下命令在子进程中导出两套截图。每次启动都会创建临时工作区，使用脚本化 `MockProvider` 跑出修订稿、卡点和费曼对话。示例信号分析仪在应用内绘制，钩子仅保存本窗口帧缓冲，不读取个人作业、配置文件或凭据库，不操作真实桌面。保存完毕后窗口自动关闭。
+在已安装依赖的 Windows 开发环境下，可用以下命令在子进程中导出两套截图。每次启动都会创建临时工作区，使用脚本化 `MockProvider` 跑出修订稿、卡点和费曼对话。示例信号分析仪在应用内以纯 Rust `RgbaImage` 绘制，钩子通过 Windows `PrintWindow(PW_RENDERFULLCONTENT)` 仅捕获本窗口客户端区域，不读取个人作业、配置文件或凭据库，不操作真实桌面。保存完毕后窗口自动关闭。
 
 ```powershell
 cargo build --offline -p jojo-gui
@@ -152,7 +152,7 @@ REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常�
 
 ## 状态
 
-- **2026-12-29 · M6 G0–G4 和可选 M1-7 已完成**。Windows 本地工作区测试 **415 通过，0 失败，0 忽略**，包括 43 个 `jojo-app` 测试、23 个 GUI 测试、5 个 CLI 进程回归、14 个 TUI 测试和 8 个 Anthropic 协议测试。格式检查与严格 Clippy 均通过。两套共 32 张截图已检查，业务验证使用临时作业和 MockProvider，HTTP 协议测试仅访问本机回环地址。
+- **2026-12-29 · M6 G0–G4（已迁移至 GPUI 0.2.2 + gpui-component 0.5.1）和可选 M1-7 已完成**。Windows 本地工作区测试 **420 通过，0 失败，0 忽略**，包括 43 个 `jojo-app` 测试、28 个 GUI 测试、5 个 CLI 进程回归、14 个 TUI 测试和 8 个 Anthropic 协议测试。格式检查与严格 Clippy 均通过。GPUI 16 场景离线自截图已检查，业务验证使用临时作业和 MockProvider，HTTP 协议测试仅访问本机回环地址。
 
 ### 历史里程碑
 

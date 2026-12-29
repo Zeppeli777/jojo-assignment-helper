@@ -13,9 +13,7 @@ use jojo_app::work::{Checkpoint, NodeStatus, WorkCommand, WorkflowSnapshot};
 use jojo_app::{Host, Phase};
 
 use crate::app::JojoApp;
-use crate::components::{
-    jn_accent_card, jn_card, jn_empty, jn_pill_button, jn_small_pill_button, jn_tag,
-};
+use crate::components::{jn_accent_card, jn_card, jn_pill_button, jn_small_pill_button, jn_tag};
 use crate::panels::document::Document;
 use crate::panels::phase_name;
 use crate::theme::{JnPalette, Tone};
@@ -744,17 +742,4 @@ fn render_checkbox(
                 .text_color(p.text_primary)
                 .child(label),
         )
-}
-
-/// 占位渲染（保留至 `app.rs` 集成阶段切换为 [`render`]）。
-pub fn render_stub(p: &JnPalette) -> AnyElement {
-    div()
-        .size_full()
-        .p_4()
-        .child(jn_empty(
-            "作业流水线面板",
-            "Phase 2B 将在此渲染新建作业表单、节点状态、卡点审批与工件阅读器。",
-            p,
-        ))
-        .into_any_element()
 }
