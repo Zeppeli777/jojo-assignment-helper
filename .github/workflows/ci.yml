@@ -20,14 +20,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 安装 Rust stable
-        uses: dtolnay/rust-action@stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
-      # GUI（egui/eframe）在 Linux 上编译需要窗口系统开发库
+      # GUI（egui/eframe）与 reqwest default-tls 在 Linux 上编译需要系统开发库
       - name: 安装 GUI 系统依赖（Linux）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev \
             libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev \
             libxi-dev libgl1-mesa-dev libwayland-dev
 
@@ -47,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 安装 Rust stable
-        uses: dtolnay/rust-action@stable
+        uses: dtolnay/rust-toolchain@stable
 
       - name: 构建 jojo-gui
         run: cargo build --release -p jojo-gui
