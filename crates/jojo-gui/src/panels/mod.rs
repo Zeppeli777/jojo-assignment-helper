@@ -1,5 +1,6 @@
 //! 面板只保存展示选择、编辑缓冲和临时回执。业务判断、工件查询与写入走 jojo-app。
 mod document;
+mod mastery;
 mod navigation;
 mod teach;
 mod workflow;
@@ -11,6 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, error::TryRecvError};
 
 use crate::app::JojoApp;
 use crate::theme::{self, JnPalette, Tone};
+pub(crate) use mastery::Mastery;
 pub(crate) use teach::Teaching;
 pub(crate) use workflow::Workflow;
 
@@ -20,17 +22,25 @@ pub(crate) enum Panel {
     Chat,
     Teach,
     Workflow,
+    Mastery,
     Settings,
 }
 
 impl Panel {
-    const ALL: [Self; 4] = [Self::Chat, Self::Teach, Self::Workflow, Self::Settings];
+    const ALL: [Self; 5] = [
+        Self::Chat,
+        Self::Teach,
+        Self::Workflow,
+        Self::Mastery,
+        Self::Settings,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Self::Chat => "会话",
             Self::Teach => "跟做教学",
             Self::Workflow => "作业流水线",
+            Self::Mastery => "概念掌握",
             Self::Settings => "设置",
         }
     }
@@ -72,6 +82,7 @@ impl JojoApp {
         self.notice = None;
         self.assignment = None;
         self.teaching = Teaching::default();
+        self.mastery = Mastery::default();
         match self.host.workflow_snapshot(id) {
             Ok(snapshot) => {
                 self.workflow.load(&self.host, &snapshot);
@@ -84,6 +95,13 @@ impl JojoApp {
         }
         match self.host.teach_snapshot(id) {
             Ok(snapshot) => self.teaching.load(snapshot),
+            Err(e) => self.notice = Some(Err(e.to_string())),
+        }
+        match self.host.mastery_snapshot(id) {
+            Ok(snapshot) => self.mastery.load(
+                snapshot,
+                self.host.config().mastery_max_followups().unwrap_or(5),
+            ),
             Err(e) => self.notice = Some(Err(e.to_string())),
         }
     }
@@ -136,6 +154,12 @@ impl JojoApp {
                     let owner = task.owner;
                     let id = task.id.clone();
                     self.task = None;
+                    if owner == Panel::Mastery {
+                        self.select(&id);
+                        if result.is_ok() {
+                            self.mastery.page = mastery::Page::Report;
+                        }
+                    }
                     if owner == Panel::Workflow && (result.is_ok() || self.workflow.draft.is_none())
                     {
                         self.select(&id);
@@ -153,7 +177,7 @@ impl JojoApp {
                         }
                     }));
                 }
-                WorkEvent::Coach(_) => {}
+                WorkEvent::Coach(event) => self.mastery.apply(event),
             }
         }
     }
@@ -205,6 +229,7 @@ impl JojoApp {
             match self.panel {
                 Panel::Settings => self.settings(ui, &p),
                 Panel::Workflow => self.workflow(ui, &p),
+                Panel::Mastery if self.assignment.is_some() => self.mastery(ui, &p),
                 Panel::Teach if self.assignment.is_some() => self.teach(ui, &p),
                 _ => empty(
                     ui,

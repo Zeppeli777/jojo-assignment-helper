@@ -55,7 +55,7 @@ impl JojoApp {
                             {
                                 self.panel = task.owner;
                             }
-                            if self.workflow.checkpoint.is_none() {
+                            if self.workflow.checkpoint.is_none() && !self.mastery.coach.waiting() {
                                 ui.spinner();
                             }
                         } else if self.session.is_busy() {
@@ -344,6 +344,16 @@ fn nav_button(ui: &mut Ui, panel: Panel, selected: bool, p: &JnPalette) -> bool 
             for y in [-6., 0., 6.] {
                 painter.circle_filled(at(-6., y), 1.7, stroke.color);
                 line(at(-1., y), at(8., y));
+            }
+        }
+        Panel::Mastery => {
+            for dx in [-8., 0.] {
+                painter.rect_stroke(
+                    egui::Rect::from_min_max(at(dx, -6.), at(dx + 8., 7.)),
+                    2,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         Panel::Settings => {

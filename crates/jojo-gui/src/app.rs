@@ -6,7 +6,7 @@
 use jojo_app::{AgentEvent, ApprovalPrompt, Decision, Host, SessionState};
 
 use crate::bridge::{Bridge, UiEvent};
-use crate::panels::{Panel, Task, Teaching, Workflow};
+use crate::panels::{Mastery, Panel, Task, Teaching, Workflow};
 use crate::theme::{self, ThemeMode, Tone};
 use crate::views;
 use jojo_app::work::{AssignmentSummary, WorkflowSnapshot};
@@ -33,6 +33,7 @@ pub struct JojoApp {
     pub(crate) assignment: Option<WorkflowSnapshot>,
     pub(crate) teaching: Teaching,
     pub(crate) workflow: Workflow,
+    pub(crate) mastery: Mastery,
     pub(crate) task: Option<Task>,
     pub(crate) notice: Option<Result<String, String>>,
     pub(crate) input: String,
@@ -67,6 +68,7 @@ impl JojoApp {
             assignment: None,
             teaching: Teaching::default(),
             workflow: Workflow::default(),
+            mastery: Mastery::default(),
             task: None,
             notice: None,
             input: String::new(),
