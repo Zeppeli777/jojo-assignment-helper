@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use jojo_kernel::approval::{ApprovalGateway, Approver, AuditLog};
-use jojo_kernel::artifact::ArtifactStore;
+use jojo_kernel::artifact::{ArtifactStore, AssignmentMeta};
 use jojo_kernel::react::{EventBus, ReActAgent, ReActConfig};
 use jojo_kernel::tool::Ctx;
 use jojo_kernel::{ToolRegistry, Vault};
-use jojo_llm::Provider;
+use jojo_llm::{MockProvider, Provider};
 use jojo_mastery::{CoachIO, FeynmanSession, MasteryConfig};
 use jojo_tools::ComputerUseConfig;
 use jojo_tools::teach::{TeachIO, TeachSession};
@@ -74,6 +74,7 @@ pub struct Host {
     config: Config,
     workspace: PathBuf,
     vault: Arc<Vault>,
+    mock: Option<Arc<MockProvider>>,
 }
 
 impl Host {
@@ -92,6 +93,20 @@ impl Host {
             config,
             workspace: workspace.into(),
             vault,
+            mock: None,
+        }
+    }
+
+    /// 隔离的离线装配。不会读取用户配置或凭据库，所有阶段共用一份脚本。
+    pub fn offline(workspace: impl Into<PathBuf>, mock: MockProvider) -> Self {
+        Self {
+            config: Config {
+                model: Some("offline".into()),
+                ..Default::default()
+            },
+            workspace: workspace.into(),
+            vault: Arc::new(Vault::empty()),
+            mock: Some(Arc::new(mock)),
         }
     }
 
@@ -116,6 +131,15 @@ impl Host {
         &self.config
     }
 
+    /// 重新装配时仍留在原工作区。离线脚本不读取真实配置、密钥或凭据库。
+    pub fn reloaded(&self) -> Self {
+        if self.mock.is_some() {
+            self.clone()
+        } else {
+            Self::new(Config::load(), &self.workspace)
+        }
+    }
+
     pub fn workspace(&self) -> &Path {
         &self.workspace
     }
@@ -132,11 +156,14 @@ impl Host {
 
     /// 构造 provider（对话/流水线通用，无打字机延迟）。
     pub fn provider(&self) -> Result<Arc<dyn Provider>> {
-        build_provider(&self.config, 0)
+        self.streaming_provider(0)
     }
 
     /// 构造 provider（CLI 打字机效果用）。
     pub fn streaming_provider(&self, chunk_delay_ms: u64) -> Result<Arc<dyn Provider>> {
+        if let Some(mock) = &self.mock {
+            return Ok(mock.clone());
+        }
         build_provider(&self.config, chunk_delay_ms)
     }
 
@@ -228,7 +255,7 @@ impl Host {
     /// 解析 workflow 定义：配置里的 `workflow` > 内置默认流水线。
     pub fn load_workflow(&self) -> Result<WorkflowDefinition> {
         match self.config.workflow_path() {
-            Some(path) => Ok(WorkflowDefinition::from_file(Path::new(path))
+            Some(path) => Ok(WorkflowDefinition::from_file(&self.workspace.join(path))
                 .map_err(|e| anyhow::anyhow!("解析 workflow 定义 {path} 失败: {e}"))?),
             None => Ok(default_definition()
                 .map_err(|e| anyhow::anyhow!("内置默认流水线解析失败（开发期错误）: {e}"))?),
@@ -238,6 +265,41 @@ impl Host {
     /// 极速单节点流水线（`jojo run --fast`）。
     pub fn load_fast_workflow(&self) -> Result<WorkflowDefinition> {
         fast_definition().map_err(|e| anyhow::anyhow!("内置极速流水线解析失败（开发期错误）: {e}"))
+    }
+
+    /// 已记录名称的作业按原定义恢复，避免把游标套用到另一条流水线上。
+    pub fn workflow_for(&self, meta: Option<&AssignmentMeta>) -> Result<WorkflowDefinition> {
+        let name = meta.and_then(|m| m.workflow.as_deref());
+        // 旧版 --fast 只存过单步报告和生成阶段。显式自定义定义优先。
+        let legacy_fast = name.is_none()
+            && self.config.workflow_path().is_none()
+            && meta.is_some_and(|m| {
+                m.paused
+                    && m.cursor == 1
+                    && m.phase == jojo_kernel::Phase::Generating
+                    && m.artifact_seq.contains_key("report")
+                    && !m.artifact_seq.contains_key("plan")
+            });
+        let definition = if name == Some("fast-assignment") || legacy_fast {
+            self.load_fast_workflow()?
+        } else {
+            self.load_workflow()?
+        };
+        if let Some(expected) = name {
+            anyhow::ensure!(definition.name == expected, "请加载原流水线 {expected}");
+        }
+        if let Some(m) = meta
+            && !m.node_order.is_empty()
+        {
+            anyhow::ensure!(
+                m.node_order
+                    .iter()
+                    .eq(definition.nodes.iter().map(|n| &n.id)),
+                "流水线 {} 的节点顺序已变化，请使用作业原始定义恢复",
+                definition.name
+            );
+        }
+        Ok(definition)
     }
 
     /// 装配作业引擎；返回引擎与事件总线（前端订阅总线看节点/工具进度）。
