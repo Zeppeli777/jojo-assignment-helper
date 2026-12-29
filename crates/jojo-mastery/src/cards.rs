@@ -70,6 +70,7 @@ pub async fn generate_cards(
         let artifact = store.upsert_artifact(&name, "md", &body)?;
         cards.push((result.concept.name.clone(), artifact));
     }
+    crate::MasteryProgress::publish(store, results, |progress| progress.cards_ready = true)?;
     Ok(cards)
 }
 

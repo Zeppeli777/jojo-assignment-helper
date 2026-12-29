@@ -105,7 +105,8 @@ pub fn collect_materials(store: &ArtifactStore) -> String {
 fn is_ignored_artifact(name: &str) -> bool {
     name == "feynman-transcript"
         || name == "concepts"
-        || name == "mastery-report"
+        || name.starts_with("mastery-")
+        || name == "teaching-record"
         || name == "review"
         || name == "plan"
         || name.starts_with("card-")

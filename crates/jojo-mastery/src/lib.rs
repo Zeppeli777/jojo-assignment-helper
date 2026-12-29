@@ -19,7 +19,7 @@ mod report;
 pub use cards::{CARD_PREFIX, CardError, generate_cards};
 pub use coach::{
     CoachIO, ConceptOutcome, ConceptResult, FeynmanSession, Judgment, MasteryConfig, MasteryError,
-    TRANSCRIPT_ARTIFACT, Turn, TurnRole, parse_judgment,
+    MasteryProgress, PROGRESS_ARTIFACT, TRANSCRIPT_ARTIFACT, Turn, TurnRole, parse_judgment,
 };
 pub use concepts::{Concept, ExtractError, extract_concepts, parse_concepts};
 pub use prompts::MasteryRenderer;

@@ -4,20 +4,23 @@
 //! - **讲通 = LLM 结构化判定**（S5）：教练按【点评】【要点覆盖】【追问】结构回复，
 //!   最后一行 `JUDGMENT: MASTERED` / `JUDGMENT: GAPS`；
 //! - **追问上限用户可配、可关闭**（S4）：默认 5，`0 = 不限`；到顶强制出报告并标注未讲透；
-//! - **对话全程进 ArtifactStore**：每一轮都把对话记录重写为工件（版本化），
+//! - **对话全程进 ArtifactStore**：每一轮都把对话记录原地更新为工件，
 //!   进程中途死掉也不丢（状态即文件）。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use jojo_kernel::artifact::ArtifactStore;
-use jojo_llm::{ChatRequest, Message, Provider};
+use jojo_llm::{ChatRequest, LlmError, Message, Provider, StreamEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::prompts::MasteryRenderer;
 
 /// 对话记录工件逻辑名。
 pub const TRANSCRIPT_ARTIFACT: &str = "feynman-transcript";
+/// 结构化判定与轮次，前端无需从 Markdown 猜测掌握状态。
+pub const PROGRESS_ARTIFACT: &str = "mastery-progress";
 
 /// 教练会话配置。
 #[derive(Debug, Clone)]
@@ -69,7 +72,7 @@ pub enum TurnRole {
 }
 
 /// 一个概念的会话结局。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConceptOutcome {
     /// 讲通了（含轮数）。
     Mastered { rounds: usize },
@@ -80,11 +83,43 @@ pub enum ConceptOutcome {
 }
 
 /// 一个概念的完整结果。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConceptResult {
     pub concept: crate::concepts::Concept,
     pub outcome: ConceptOutcome,
     pub turns: Vec<Turn>,
+}
+
+/// 当前练习的发布状态。报告与概念卡原地更新，只有本轮写完后才可一起展示。
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct MasteryProgress {
+    pub concepts: Vec<crate::Concept>,
+    pub results: Vec<ConceptResult>,
+    pub cards_ready: bool,
+    pub report_ready: bool,
+}
+
+impl MasteryProgress {
+    fn save(&self, store: &mut ArtifactStore) -> Result<(), jojo_kernel::ArtifactError> {
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        store.upsert_artifact(PROGRESS_ARTIFACT, "json", &json)?;
+        Ok(())
+    }
+
+    pub(crate) fn publish(
+        store: &mut ArtifactStore,
+        results: &[ConceptResult],
+        mark: impl FnOnce(&mut Self),
+    ) -> Result<(), jojo_kernel::ArtifactError> {
+        if let Some((_, json)) = store.latest(PROGRESS_ARTIFACT) {
+            let mut progress: Self = serde_json::from_str(&json).map_err(std::io::Error::other)?;
+            if progress.results == results {
+                mark(&mut progress);
+                progress.save(store)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ConceptResult {
@@ -106,6 +141,14 @@ impl ConceptResult {
 /// 教练的 I/O 前端（CLI stdin/stdout / 测试脚本）。
 #[async_trait]
 pub trait CoachIO: Send + Sync {
+    /// 可选流式前端。默认保留 CLI 的单次完整输出。
+    fn streaming(&self) -> bool {
+        false
+    }
+    async fn delta(&self, _text: &str) {}
+    async fn started(&self, _index: usize) {}
+    async fn evaluated(&self, _result: &ConceptResult) {}
+
     /// 展示教练回复（点评 + 追问 + 判定）。
     async fn show_coach(&self, text: &str);
 
@@ -146,18 +189,27 @@ impl FeynmanSession {
         store: &mut ArtifactStore,
         concepts: &[crate::concepts::Concept],
     ) -> Result<Vec<ConceptResult>, MasteryError> {
-        let mut results = Vec::new();
+        let mut progress = MasteryProgress {
+            concepts: concepts.to_vec(),
+            ..Default::default()
+        };
         let mut transcript = String::from("# 费曼对话记录\n\n");
-        for concept in concepts {
+        if !concepts.is_empty() {
+            progress.save(store)?;
+        }
+        for (index, concept) in concepts.iter().enumerate() {
+            self.io.started(index).await;
             let result = self.run_concept(store, concept, &transcript).await?;
             transcript.push_str(&format_concept_turns(concept, &result.turns));
             let abandoned = matches!(result.outcome, ConceptOutcome::Abandoned);
-            results.push(result);
+            progress.results.push(result);
+            progress.save(store)?;
+            self.io.evaluated(&progress.results[index]).await;
             if abandoned {
                 break;
             }
         }
-        Ok(results)
+        Ok(progress.results)
     }
 
     async fn run_concept(
@@ -216,17 +268,17 @@ impl FeynmanSession {
             if let Some(m) = self.config.max_tokens {
                 req = req.max_tokens(m);
             }
-            let resp = self.provider.complete(&req).await?;
+            let content = self.reply(&req).await?;
             turns.push(Turn {
                 role: TurnRole::Coach,
-                text: resp.content.clone(),
+                text: content.clone(),
             });
-            messages.push(Message::assistant(resp.content.clone()));
-            self.io.show_coach(&resp.content).await;
+            messages.push(Message::assistant(content.clone()));
+            self.io.show_coach(&content).await;
             self.flush_transcript(store, prior_transcript, concept, &turns)
                 .await?;
 
-            match parse_judgment(&resp.content) {
+            match parse_judgment(&content) {
                 Some(Judgment::Mastered) => {
                     break ConceptOutcome::Mastered {
                         rounds: turns.len() / 2,
@@ -247,6 +299,25 @@ impl FeynmanSession {
             outcome,
             turns,
         })
+    }
+
+    async fn reply(&self, req: &ChatRequest) -> Result<String, MasteryError> {
+        if !self.io.streaming() {
+            return Ok(self.provider.complete(req).await?.content);
+        }
+        let mut stream = self.provider.stream(req).await?;
+        let mut text = String::new();
+        while let Some(event) = stream.next().await {
+            match event? {
+                StreamEvent::Delta(piece) => {
+                    text.push_str(&piece);
+                    self.io.delta(&piece).await;
+                }
+                StreamEvent::Done { .. } => return Ok(text),
+                StreamEvent::Usage(_) | StreamEvent::ToolCall(_) => {}
+            }
+        }
+        Err(LlmError::Stream("教练回复意外中断".into()).into())
     }
 
     /// 把累计对话记录原地写回 transcript 工件（崩溃无损，且不膨胀 `.vN` 文件）。

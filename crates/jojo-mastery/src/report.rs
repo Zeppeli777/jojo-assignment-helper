@@ -83,6 +83,7 @@ pub fn generate_report(
     );
 
     store.upsert_artifact(REPORT_ARTIFACT, "md", &report)?;
+    crate::MasteryProgress::publish(store, results, |progress| progress.report_ready = true)?;
     Ok(report)
 }
 

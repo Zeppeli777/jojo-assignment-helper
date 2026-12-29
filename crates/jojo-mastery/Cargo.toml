@@ -6,6 +6,7 @@ description = "「掌握作业」模块：概念抽取、费曼教练对话、�
 
 [dependencies]
 async-trait = { workspace = true }
+futures = { workspace = true }
 handlebars = { workspace = true }
 jojo-kernel = { workspace = true }
 jojo-llm = { workspace = true }
