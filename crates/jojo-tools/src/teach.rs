@@ -23,9 +23,10 @@ use crate::gui::{InputBackend, ScreenCapture, default_input_backend, default_scr
 pub const TEACH_RECORD_ARTIFACT: &str = "teaching-record";
 /// 进度工件逻辑名。
 pub const TEACH_PROGRESS_ARTIFACT: &str = "teach-progress";
+pub const TEACH_STEPS_ARTIFACT: &str = "teach-steps";
 
 /// 一个教学步骤。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TeachStep {
     pub title: String,
     pub detail: String,
@@ -238,16 +239,28 @@ impl TeachSession {
         if steps.is_empty() {
             return Err(TeachError::NoSteps);
         }
-        let mut record = String::from("# 教学记录\n\n");
+        let json = serde_json::to_string_pretty(steps).map_err(|e| {
+            jojo_kernel::ArtifactError::Corrupt {
+                id: store.id().into(),
+                reason: e.to_string(),
+            }
+        })?;
+        store.upsert_artifact(TEACH_STEPS_ARTIFACT, "json", &json)?;
+        let mut record = store
+            .latest(TEACH_RECORD_ARTIFACT)
+            .map(|(_, text)| text)
+            .unwrap_or_else(|| "# 教学记录\n\n".into());
         // 全程操作轨迹（跨教学步骤累积）
         let mut trail: Vec<(i32, i32)> = Vec::new();
         for (idx, step) in steps.iter().enumerate() {
             if progress.is_done(idx) {
-                record.push_str(&format!(
-                    "## {}. {}（已完成，跳过）\n\n",
-                    idx + 1,
-                    step.title
-                ));
+                if !record.contains(&format!("## {}. ", idx + 1)) {
+                    record.push_str(&format!(
+                        "## {}. {}（已完成，跳过）\n\n",
+                        idx + 1,
+                        step.title
+                    ));
+                }
                 continue;
             }
             self.io.announce(idx, steps.len(), step).await;
@@ -316,6 +329,7 @@ impl TeachSession {
             }
             record.push('\n');
             store.upsert_artifact(TEACH_RECORD_ARTIFACT, "md", &record)?;
+            save_progress(store, progress)?;
         }
         Ok(())
     }

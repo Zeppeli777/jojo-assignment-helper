@@ -507,16 +507,26 @@ impl ArtifactStore {
     }
 
     /// 保存一张截图（PNG 字节）到 `artifacts/screenshots/NN-step.png`。
-    /// 序号 = 现存截图数 + 1（纯文件计数，重启无损）；返回落盘路径。
+    /// 跟随最大帧号递增，忽略轨迹图，缺帧时也不会覆盖已有截图。
     pub fn save_screenshot(&self, png: &[u8]) -> Result<PathBuf, ArtifactError> {
         let dir = self.screenshots_dir();
         std::fs::create_dir_all(&dir)?;
-        let existing = std::fs::read_dir(&dir)?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
-            .count();
-        let path = dir.join(format!("{:02}-step.png", existing + 1));
-        std::fs::write(&path, png)?;
+        let last = std::fs::read_dir(&dir)?
+            .filter_map(|e| {
+                e.ok()?
+                    .file_name()
+                    .to_str()?
+                    .strip_suffix("-step.png")?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(0);
+        let next = last
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("截图序号超出范围"))?;
+        let path = dir.join(format!("{next:02}-step.png"));
+        std::io::Write::write_all(&mut std::fs::File::create_new(&path)?, png)?;
         Ok(path)
     }
 
@@ -601,6 +611,25 @@ mod tests {
             ArtifactStore::open(&path, "b"),
             Err(ArtifactError::Corrupt { .. })
         ));
+    }
+
+    #[test]
+    fn screenshot_sequence_ignores_trajectories_and_preserves_frames_after_gaps() {
+        let (_guard, path) = ws();
+        let store = ArtifactStore::init(&path, "hw", "实验", "题目").unwrap();
+        store.save_screenshot(b"first").unwrap();
+        let dir = store.screenshots_dir();
+        std::fs::write(dir.join("01-trajectory.png"), b"trail").unwrap();
+        assert_eq!(
+            store.save_screenshot(b"next").unwrap(),
+            dir.join("02-step.png")
+        );
+        std::fs::write(dir.join("05-step.png"), b"keep").unwrap();
+        assert_eq!(
+            store.save_screenshot(b"later").unwrap(),
+            dir.join("06-step.png")
+        );
+        assert_eq!(std::fs::read(dir.join("05-step.png")).unwrap(), b"keep");
     }
 
     #[test]
