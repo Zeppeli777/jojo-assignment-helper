@@ -201,7 +201,21 @@ impl SessionState {
                 self.append_assistant(t);
                 true
             }
-            AgentEvent::Thought { tool_calls, .. } => {
+            AgentEvent::Thought { text, tool_calls } => {
+                // broadcast 接收端滞后时可能漏掉任意片段。以本轮完整文本校准，
+                // 不让部分输出被当成最终回复，也不追加第二条相同的消息。
+                if !text.is_empty() {
+                    if let Some(line) = self.lines.last_mut()
+                        && line.role == LineRole::Assistant
+                        && line.streaming
+                    {
+                        if line.text != *text {
+                            line.text.clone_from(text);
+                        }
+                    } else {
+                        self.append_assistant(text);
+                    }
+                }
                 self.finish_assistant();
                 self.status = if *tool_calls > 0 {
                     SessionStatus::RunningTools
@@ -337,6 +351,27 @@ mod tests {
             target: "a.md".into(),
             permission: Permission::Write,
             args: json!({"path": "a.md"}),
+        }
+    }
+
+    #[test]
+    fn full_thought_recovers_missed_deltas_without_duplicating_text() {
+        for partial in ["", "采样", "率", "采样率"] {
+            let mut s = SessionState::new();
+            s.begin_turn("什么是采样率？", true);
+            if !partial.is_empty() {
+                s.apply_agent_event(&AgentEvent::Token(partial.into()));
+            }
+            s.apply_agent_event(&AgentEvent::Thought {
+                text: "采样率".into(),
+                tool_calls: 0,
+            });
+            s.apply_agent_event(&AgentEvent::Finished {
+                text: "采样率".into(),
+            });
+            assert_eq!(s.lines.len(), 2);
+            assert_eq!(s.lines[1].text, "采样率");
+            assert!(!s.lines[1].streaming && !s.is_busy());
         }
     }
 
