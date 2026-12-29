@@ -1,7 +1,7 @@
 //! [`Provider`] trait：所有 LLM 后端的统一抽象。
 //!
 //! 实现方：[`crate::MockProvider`]（测试/离线）、[`crate::OpenAiProvider`]
-//! （OpenAI 兼容端点）、后续 Anthropic（M1-7）。
+//! （OpenAI 兼容端点）、[`crate::AnthropicProvider`]（原生 Messages API）。
 
 use async_trait::async_trait;
 use futures::Stream;
