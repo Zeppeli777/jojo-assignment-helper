@@ -1,10 +1,7 @@
 //! 后台桥：tokio runtime + 命令/事件通道（GUI 线程 ↔ 内核）。
 //!
-//! egui 是同步事件循环，内核是 tokio；这里用一个后台 runtime 线程做转换：
-//! - UI → 内核：`mpsc<UiCommand>`（提交对话 / 取消）
-//! - 内核 → UI：`mpsc<UiEvent>`（AgentEvent / 审批请求 / 提示）
-//!
-//! 事件到达后调 `ctx.request_repaint()`，让 egui 立刻重绘（流式输出才不卡）。
+//! UI → 内核：`mpsc<UiCommand>`（提交对话 / 取消 / 重置 / 重载配置）
+//! 内核 → UI：`mpsc<UiEvent>`（AgentEvent / 审批请求 / 提示），可移交给 GPUI `cx.spawn` 消费。
 
 use std::sync::Arc;
 
@@ -16,10 +13,11 @@ use tokio::sync::{mpsc, watch};
 /// 与 TUI 共用的统一前后端协议（定义在 `jojo-app::session`）。
 pub use jojo_app::{SessionCommand as UiCommand, SessionEvent as UiEvent};
 
-/// 前端桥：持有命令发送端与事件接收端。
+/// 前端桥：持有命令发送端、事件接收端与 WorkClient。
 pub struct Bridge {
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     pub events: mpsc::UnboundedReceiver<UiEvent>,
+    events_rx: Option<mpsc::UnboundedReceiver<UiEvent>>,
     pub work: WorkClient,
     pub active_host: watch::Receiver<Host>,
     /// 后台线程句柄（drop 时随进程退出）。
@@ -28,9 +26,10 @@ pub struct Bridge {
 
 impl Bridge {
     /// 启动后台 runtime，返回前端桥。
-    pub fn start(host: Host, egui_ctx: egui::Context) -> Self {
+    pub fn start(host: Host) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ui_tx, ui_rx) = mpsc::unbounded_channel();
+        let (_dummy_tx, dummy_rx) = mpsc::unbounded_channel();
         let (work, runner) = work_channel();
         let (host_tx, active_host) = watch::channel(host);
 
@@ -43,11 +42,7 @@ impl Bridge {
                     .build()
                     .expect("构建 tokio runtime 失败");
                 runtime.block_on(async move {
-                    let repaint = egui_ctx.clone();
-                    tokio::join!(
-                        agent_loop(host_tx, cmd_rx, ui_tx, egui_ctx),
-                        runner.run(move || repaint.request_repaint()),
-                    );
+                    tokio::join!(agent_loop(host_tx, cmd_rx, ui_tx), runner.run(|| {}),);
                 });
             })
             .expect("启动后台线程失败");
@@ -55,10 +50,19 @@ impl Bridge {
         Self {
             cmd_tx,
             events: ui_rx,
+            events_rx: Some(dummy_rx),
             work,
             active_host,
             _thread: thread,
         }
+    }
+
+    /// 取出事件接收端移交给 GPUI `cx.spawn`（仅第一次返回 `Some`）。
+    /// 测试代码可直接通过 `bridge.events.recv().await` 读取。
+    pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<UiEvent>> {
+        let placeholder = self.events_rx.take()?;
+        let rx = std::mem::replace(&mut self.events, placeholder);
+        Some(rx)
     }
 
     pub fn send(&self, cmd: UiCommand) {
@@ -83,7 +87,6 @@ async fn agent_loop(
     host_tx: watch::Sender<Host>,
     mut cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
     ui_tx: mpsc::UnboundedSender<UiEvent>,
-    egui_ctx: egui::Context,
 ) {
     let (approver, mut approval_rx) = ChannelApprover::channel();
     let bus = EventBus::new(256);
@@ -94,7 +97,6 @@ async fn agent_loop(
         .map_err(|e| format!("初始化失败：{e}"));
     if let Err(message) = &agent {
         let _ = ui_tx.send(UiEvent::Notice(message.clone()));
-        egui_ctx.request_repaint();
     }
     let mut turn: Option<tokio::task::JoinHandle<Option<String>>> = None;
 
@@ -173,7 +175,6 @@ async fn agent_loop(
                 let _ = ui_tx.send(UiEvent::Approval(prompt));
             }
         }
-        egui_ctx.request_repaint();
     }
 }
 

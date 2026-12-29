@@ -1,15 +1,17 @@
 //! GUI 主界面状态与事件编排：会话状态机 / 审批弹窗 / 消息模型均复用 `jojo-app::session`。
 //!
-//! 这一层只做两件事：消费 [`UiEvent`] 驱动共享 [`SessionState`]、把用户操作转成 [`UiCommand`]；
-//! 复杂面板与弹窗渲染拆在 [`crate::views`]。
+//! 这一层负责持有各面板状态、消费 `UiEvent` / `WorkEvent`（经由 GPUI `cx.spawn` 异步唤醒）、
+//! 并路由 [`PanelAction`] 到具体操作。
 
+use gpui::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
+use jojo_app::work::{AssignmentSummary, WorkCommand, WorkEvent, WorkOutcome, WorkflowSnapshot};
 use jojo_app::{AgentEvent, ApprovalPrompt, Decision, Host, SessionState};
+use tokio::sync::mpsc::error::TryRecvError;
 
-use crate::bridge::{Bridge, UiEvent};
-use crate::panels::{Mastery, Panel, Task, Teaching, Workflow};
-use crate::theme::{self, ThemeMode, Tone};
-use crate::views;
-use jojo_app::work::{AssignmentSummary, WorkflowSnapshot};
+use crate::bridge::{Bridge, UiCommand, UiEvent};
+use crate::panels::{self, Mastery, Panel, PanelAction, Task, Teaching, Workflow};
+use crate::shot::ShotHook;
+use crate::theme::{self, ThemeMode, cjk_font_family};
 
 #[cfg(test)]
 pub use jojo_app::{LineRole, ToolStatus};
@@ -22,43 +24,58 @@ pub fn new_gui_session(provider: impl Into<String>, model: impl Into<String>) ->
         .with_output_preview_limit(Some(400))
 }
 
-/// GUI 应用状态。
+/// GUI 主视图实体。
+#[allow(dead_code)] // 完整 Phase 2B 字段与方法，供并行面板作者直接使用
 pub struct JojoApp {
-    pub(crate) bridge: Bridge,
-    pub(crate) host: Host,
+    pub bridge: Bridge,
+    pub host: Host,
     /// 与 TUI 共用的统一会话状态机（消息流 / 工具卡片 / 审批弹窗 / 用量 / 忙碌态 / 提示）。
-    pub(crate) session: SessionState,
-    pub(crate) panel: Panel,
-    pub(crate) assignments: Vec<AssignmentSummary>,
-    pub(crate) assignment: Option<WorkflowSnapshot>,
-    pub(crate) teaching: Teaching,
-    pub(crate) workflow: Workflow,
-    pub(crate) mastery: Mastery,
-    pub(crate) task: Option<Task>,
-    pub(crate) notice: Option<Result<String, String>>,
-    pub(crate) input: String,
+    pub session: SessionState,
+    pub panel: Panel,
+    pub assignments: Vec<AssignmentSummary>,
+    pub assignment: Option<WorkflowSnapshot>,
+    pub teaching: Teaching,
+    pub workflow: Workflow,
+    pub mastery: Mastery,
+    pub task: Option<Task>,
+    pub notice: Option<Result<String, String>>,
     /// 下一帧滚到底部（流式输出时保持可见）。
-    pub(crate) stick_to_bottom: bool,
+    pub stick_to_bottom: bool,
     /// 自截图钩子（仅 `JOJO_GUI_SHOT` 设置时生效）。
-    pub(crate) shot: crate::shot::ShotHook,
+    pub shot: ShotHook,
     /// 自动提交的文本（`JOJO_GUI_AUTOSUBMIT`，仅视觉验收用）。
     autosubmit: Option<String>,
     /// 启动时注入一条假审批（`JOJO_GUI_DEMO_APPROVAL`，仅视觉验收用）。
     demo_approval: bool,
     /// Johnny-Style 主题（浅色暖纸白 / 深色午夜靛蓝）。
-    pub(crate) theme: ThemeMode,
+    pub theme: ThemeMode,
 }
 
+#[allow(dead_code)] // 完整 Phase 2B 编排接口
 impl JojoApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, host: Host, shot: crate::shot::ShotHook) -> Self {
-        views::install_fonts(&cc.egui_ctx);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
+    pub fn new(host: Host, shot: ShotHook, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let theme = ThemeMode::from_env();
-        theme::apply_visuals(&cc.egui_ctx, theme);
+        theme::sync_component_theme(theme, Some(window), cx);
 
         let assignments = host.assignment_summaries().unwrap_or_default();
         let session = new_gui_session(host.provider_name(), host.model());
-        let bridge = Bridge::start(host.clone(), cc.egui_ctx.clone());
+        let mut bridge = Bridge::start(host.clone());
+
+        if let Some(mut event_rx) = bridge.take_events() {
+            cx.spawn(async move |this, cx| {
+                while let Some(event) = event_rx.recv().await {
+                    let ok = this.update(cx, |app, cx| {
+                        app.handle_ui_event(event);
+                        cx.notify();
+                    });
+                    if ok.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
         let mut app = Self {
             bridge,
             host,
@@ -71,7 +88,6 @@ impl JojoApp {
             mastery: Mastery::default(),
             task: None,
             notice: None,
-            input: String::new(),
             stick_to_bottom: true,
             shot,
             autosubmit: std::env::var("JOJO_GUI_AUTOSUBMIT").ok(),
@@ -81,73 +97,10 @@ impl JojoApp {
         if let Some(id) = app.assignments.first().map(|s| s.id.clone()) {
             app.select(&id);
         }
-        app
-    }
-
-    /// 归约后台事件（每帧 drain）。
-    fn drain_events(&mut self) {
-        while let Ok(event) = self.bridge.events.try_recv() {
-            if matches!(&event, UiEvent::Reconfigured { .. }) && !self.shot.enabled() {
-                self.host = self.bridge.active_host.borrow().clone();
-                self.session.reset(None);
-                if let Some(id) = self.assignment.as_ref().map(|d| d.meta.id.clone()) {
-                    self.select(&id);
-                }
-            }
-            let should_scroll = matches!(
-                &event,
-                UiEvent::Agent(
-                    AgentEvent::Token(_)
-                        | AgentEvent::ToolStart { .. }
-                        | AgentEvent::ToolEnd { .. }
-                        | AgentEvent::Failed { .. }
-                ) | UiEvent::TurnFinished { error: Some(_) }
-            );
-            if self.session.apply_session_event(event) && should_scroll {
-                self.stick_to_bottom = true;
-            }
-        }
-    }
-
-    pub(crate) fn submit(&mut self) {
-        let text = self.input.trim().to_string();
-        if text.is_empty() || self.session.is_busy() || self.task.is_some() {
-            return;
-        }
-        self.submit_text(text);
-    }
-
-    pub(crate) fn submit_text(&mut self, text: String) {
-        if self.task.is_some() || self.session.is_busy() {
-            return;
-        }
-        self.input.clear();
-        self.panel = Panel::Chat;
-        self.session.begin_turn(&text, true);
-        self.stick_to_bottom = true;
-        self.bridge.submit(text);
-    }
-
-    pub(crate) fn set_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
-        if self.theme != mode {
-            self.theme = mode;
-            theme::apply_visuals(ctx, mode);
-        }
-    }
-
-    pub(crate) fn resolve_approval(&mut self, decision: Decision) {
-        self.session.resolve_approval(decision);
-    }
-}
-
-impl eframe::App for JojoApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.drain_events();
-        self.drain_work();
-        if self.demo_approval && self.session.pending_approval.is_none() {
-            self.demo_approval = false;
+        if app.demo_approval && app.session.pending_approval.is_none() {
+            app.demo_approval = false;
             let (reply, _rx) = tokio::sync::oneshot::channel();
-            self.session.push_approval(ApprovalPrompt {
+            app.session.push_approval(ApprovalPrompt {
                 request: jojo_kernel::approval::ApprovalRequest {
                     tool: "shell".into(),
                     target: "npm install".into(),
@@ -157,71 +110,256 @@ impl eframe::App for JojoApp {
                 reply,
             });
         }
-        if let Some(text) = self.autosubmit.take() {
-            self.input = text;
-            self.submit();
+        if let Some(text) = app.autosubmit.take() {
+            app.submit_text(text);
         }
-        if self.shot.enabled() && self.prepare_shot(ui) {
+        app
+    }
+
+    pub fn busy(&self) -> bool {
+        self.task.is_some() || self.session.is_busy()
+    }
+
+    pub fn handle_ui_event(&mut self, event: UiEvent) {
+        if matches!(&event, UiEvent::Reconfigured { .. }) && !self.shot.enabled() {
+            self.host = self.bridge.active_host.borrow().clone();
+            self.session.reset(None);
+            if let Some(id) = self.assignment.as_ref().map(|d| d.meta.id.clone()) {
+                self.select(&id);
+            }
+        }
+        let should_scroll = matches!(
+            &event,
+            UiEvent::Agent(
+                AgentEvent::Token(_)
+                    | AgentEvent::ToolStart { .. }
+                    | AgentEvent::ToolEnd { .. }
+                    | AgentEvent::Failed { .. }
+            ) | UiEvent::TurnFinished { error: Some(_) }
+        );
+        if self.session.apply_session_event(event) && should_scroll {
+            self.stick_to_bottom = true;
+        }
+    }
+
+    pub fn refresh_assignments(&mut self) {
+        match self.host.assignment_summaries() {
+            Ok(items) => self.assignments = items,
+            Err(e) => self.notice = Some(Err(e.to_string())),
+        }
+    }
+
+    pub fn select(&mut self, id: &str) {
+        self.notice = None;
+        self.assignment = None;
+        self.teaching = Teaching::default();
+        self.mastery = Mastery::default();
+        match self.host.workflow_snapshot(id) {
+            Ok(snapshot) => {
+                self.workflow.load(&self.host, &snapshot);
+                self.assignment = Some(snapshot);
+            }
+            Err(e) => {
+                self.notice = Some(Err(e.to_string()));
+                return;
+            }
+        }
+        match self.host.teach_snapshot(id) {
+            Ok(snapshot) => self.teaching.load(snapshot),
+            Err(e) => self.notice = Some(Err(e.to_string())),
+        }
+        match self.host.mastery_snapshot(id) {
+            Ok(snapshot) => self.mastery.load(
+                snapshot,
+                self.host.config().mastery_max_followups().unwrap_or(5),
+            ),
+            Err(e) => self.notice = Some(Err(e.to_string())),
+        }
+    }
+
+    pub fn dispatch(&mut self, cmd: WorkCommand) {
+        if self.busy() {
             return;
         }
-        self.render_top_bar(ui);
-        self.render_sidebar(ui);
-        if self.panel == Panel::Chat {
-            self.render_input(ui);
-            self.render_conversation(ui);
-        } else {
-            self.render_panel(ui);
+        let id = cmd.id().to_string();
+        self.notice = None;
+        match self.bridge.work.submit(&self.host, cmd) {
+            Ok(events) => {
+                self.task = Some(Task {
+                    id,
+                    owner: self.panel,
+                    events,
+                });
+            }
+            Err(e) => self.notice = Some(Err(e.to_string())),
         }
-        // 弹窗类以 Context 为载体（egui 0.37：Window/Modal::show(ctx, ..)）
-        let ctx = ui.ctx().clone();
-        self.render_approval(&ctx);
+    }
 
-        if self.stick_to_bottom {
-            self.stick_to_bottom = false;
+    /// 排空当前后台 `Task` 的所有已到达 `WorkEvent`。
+    pub fn drain_work(&mut self) {
+        while let Some(task) = &mut self.task {
+            let event = match task.events.try_recv() {
+                Ok(event) => event,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    WorkEvent::Finished(Err("后台任务已断开".into()))
+                }
+            };
+            match event {
+                WorkEvent::NodeStarted { .. } => {
+                    let id = task.id.clone();
+                    self.select(&id);
+                    self.refresh_assignments();
+                }
+                WorkEvent::Checkpoint(prompt) => {
+                    let id = task.id.clone();
+                    self.select(&id);
+                    self.workflow.checkpoint = Some(prompt);
+                    self.panel = Panel::Workflow;
+                    self.refresh_assignments();
+                }
+                WorkEvent::LessonSaved(snapshot) => self.teaching.load(snapshot),
+                WorkEvent::Approval(prompt) => {
+                    self.session.push_approval(prompt);
+                }
+                WorkEvent::Finished(result) => {
+                    let owner = task.owner;
+                    let id = task.id.clone();
+                    self.task = None;
+                    if owner == Panel::Mastery {
+                        self.select(&id);
+                        if result.is_ok() {
+                            self.mastery.page = panels::Page::Report;
+                        }
+                    }
+                    if owner == Panel::Workflow && (result.is_ok() || self.workflow.draft.is_none())
+                    {
+                        self.select(&id);
+                    }
+                    if owner == Panel::Teach && result.is_ok() {
+                        self.assignment = self.host.workflow_snapshot(&id).ok();
+                    }
+                    self.refresh_assignments();
+                    self.notice = Some(result.map(|outcome| match outcome {
+                        WorkOutcome::Archived => "审核通过，作业已归档".into(),
+                        WorkOutcome::Paused(node) => format!("已在 {node} 暂停，恢复时将重新确认"),
+                        WorkOutcome::StepConfirmed => "已保存跟做进度".into(),
+                        WorkOutcome::Reviewed { mastered, total } => {
+                            format!("本次讲通 {mastered}/{total} 个概念")
+                        }
+                    }));
+                }
+                WorkEvent::Coach(event) => self.mastery.apply(event),
+            }
         }
-        self.shot.tick(ui.ctx());
+    }
+
+    pub fn submit_text(&mut self, text: String) {
+        if text.trim().is_empty() || self.busy() {
+            return;
+        }
+        self.panel = Panel::Chat;
+        self.session.begin_turn(&text, true);
+        self.stick_to_bottom = true;
+        self.bridge.submit(text);
+    }
+
+    pub fn set_theme(
+        &mut self,
+        mode: ThemeMode,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.theme != mode {
+            self.theme = mode;
+            theme::sync_component_theme(mode, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn resolve_approval(&mut self, decision: Decision) {
+        self.session.resolve_approval(decision);
+    }
+
+    /// 路由来自各面板的 [`PanelAction`]。
+    pub fn apply_action(
+        &mut self,
+        action: PanelAction,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PanelAction::SwitchPanel(panel) => self.panel = panel,
+            PanelAction::SelectAssignment(id) => {
+                if !self.busy() {
+                    self.select(&id);
+                    if matches!(self.panel, Panel::Chat | Panel::Settings) {
+                        self.panel = Panel::Workflow;
+                    }
+                }
+            }
+            PanelAction::RefreshAssignments => {
+                if !self.busy() {
+                    let id = self.assignment.as_ref().map(|d| d.meta.id.clone());
+                    self.refresh_assignments();
+                    if let Some(id) = id {
+                        self.select(&id);
+                    }
+                }
+            }
+            PanelAction::Dispatch(cmd) => self.dispatch(cmd),
+            PanelAction::SubmitChat(text) => self.submit_text(text),
+            PanelAction::ResetChat => {
+                self.panel = Panel::Chat;
+                self.session.reset(None);
+                self.bridge.reset();
+            }
+            PanelAction::CancelChat => {
+                self.bridge.cancel();
+                self.session.cancel_turn();
+            }
+            PanelAction::ResolveApproval(decision) => self.resolve_approval(decision),
+            PanelAction::SetTheme(mode) => self.set_theme(mode, window, cx),
+            PanelAction::Reconfigure => {
+                if !self.busy() && !self.shot.enabled() {
+                    self.bridge.send(UiCommand::Reconfigure);
+                }
+            }
+            PanelAction::DismissNotice => self.notice = None,
+            PanelAction::Notice(res) => self.notice = Some(res),
+        }
+        cx.notify();
     }
 }
 
-impl JojoApp {
-    fn render_input(&mut self, ui: &mut egui::Ui) {
+impl Render for JojoApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drain_work();
         let p = self.theme.palette();
-        let frame = egui::Frame::new()
-            .fill(p.surface_card)
-            .stroke(egui::Stroke::new(1.0, p.border_default))
-            .inner_margin(egui::Margin::symmetric(14, 10));
-        egui::Panel::bottom("input").frame(frame).show(ui, |ui| {
-            let response = ui.add_sized(
-                [ui.available_width(), 64.0],
-                egui::TextEdit::multiline(&mut self.input)
-                    .desired_rows(3)
-                    .hint_text("输入任务，Enter 发送，Shift+Enter 换行…"),
-            );
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-            let ctrl_enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-            if (enter || ctrl_enter) && response.has_focus() {
-                self.submit();
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let cta_tone = match self.theme {
-                    ThemeMode::Light => Tone::Navy,
-                    ThemeMode::Dark => Tone::Gold,
-                };
-                if ui
-                    .add_enabled_ui(!self.session.is_busy() && self.task.is_none(), |ui| {
-                        theme::jn_pill_button(ui, "★ 发送", cta_tone, &p)
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.submit();
-                }
-                if let Some(notice) = &self.session.notice {
-                    ui.add_space(8.0);
-                    theme::jn_tag(ui, notice, Tone::Pink, &p);
-                }
-            });
-        });
+        let body = match self.panel {
+            Panel::Chat => panels::chat::render_stub(&p),
+            Panel::Teach => panels::teach::render_stub(&p),
+            Panel::Workflow => panels::workflow::render_stub(&p),
+            Panel::Mastery => panels::mastery::render_stub(&p),
+            Panel::Settings => panels::settings::render_stub(&p),
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.surface_page)
+            .text_color(p.text_primary)
+            .font_family(cjk_font_family())
+            .child(panels::navigation::render_top_bar(self, &p, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .child(panels::navigation::render_sidebar(self, &p, cx))
+                    .child(div().flex_1().min_w(px(0.0)).h_full().child(body)),
+            )
     }
 }

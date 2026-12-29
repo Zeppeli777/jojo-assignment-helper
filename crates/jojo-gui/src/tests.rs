@@ -1,4 +1,4 @@
-//! GUI 纯逻辑测试（不需要开窗口）：共享会话归约 + 参数摘要 + 自动截图钩子默认关闭。
+//! GUI 纯逻辑测试（不需要开窗口）：共享会话归约 + 参数摘要 + 自动截图钩子 + GPUI TestAppContext。
 
 use crate::app::{LineRole, ToolStatus, new_gui_session};
 
@@ -152,7 +152,7 @@ async fn bridge_finishes_after_last_token_and_accepts_a_second_turn() {
         dir.path(),
         MockProvider::with_replies("mock", answers.to_vec()).chunk_size(1),
     );
-    let mut bridge = Bridge::start(host, egui::Context::default());
+    let mut bridge = Bridge::start(host);
     let mut conversation = new_conv();
     for (i, answer) in answers.iter().enumerate() {
         conversation.begin_turn("请解释", true);
@@ -184,7 +184,7 @@ async fn reconfigure_stays_in_the_offline_workspace_and_preserves_the_script() {
         dir.path(),
         jojo_llm::MockProvider::with_replies("mock", vec!["保留的脚本".into()]),
     );
-    let mut bridge = Bridge::start(host, egui::Context::default());
+    let mut bridge = Bridge::start(host);
     bridge.send(UiCommand::Reconfigure);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut text = String::new();
@@ -221,7 +221,7 @@ async fn gui_bridge_reopens_persisted_workflow_and_denies_on_dropped_prompt() {
             vec!["1. 观察".into(), "报告".into(), "VERDICT: PASS".into()],
         ),
     );
-    let bridge = Bridge::start(host.clone(), egui::Context::default());
+    let bridge = Bridge::start(host.clone());
     let first = WorkCommand::Run {
         id: "lab".into(),
         title: "实验".into(),
@@ -254,7 +254,7 @@ async fn gui_bridge_reopens_persisted_workflow_and_denies_on_dropped_prompt() {
 }
 
 #[test]
-fn johnny_style_palettes_and_toggle() {
+fn johnny_style_palettes_and_tones() {
     use crate::theme::{ThemeMode, Tone};
     let light = ThemeMode::Light.palette();
     let dark = ThemeMode::Dark.palette();
@@ -262,11 +262,10 @@ fn johnny_style_palettes_and_toggle() {
     assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
     // 暖纸白 vs 午夜靛蓝
     assert_ne!(light.surface_page, dark.surface_page);
-    assert_eq!(
-        light.surface_page,
-        egui::Color32::from_rgb(0xFB, 0xF7, 0xEF)
-    );
-    assert_eq!(dark.surface_page, egui::Color32::from_rgb(0x0C, 0x15, 0x30));
+    let expected_light: gpui::Hsla = gpui::rgb(0xFB_F7_EF).into();
+    let expected_dark: gpui::Hsla = gpui::rgb(0x0C_15_30).into();
+    assert_eq!(light.surface_page, expected_light);
+    assert_eq!(dark.surface_page, expected_dark);
     // 各 Tone 颜色可生成
     for tone in [
         Tone::Blue,
@@ -280,4 +279,16 @@ fn johnny_style_palettes_and_toggle() {
         let (_fill, _stroke, _ink) = tone.colors(&light);
         let (_fill, _stroke, _ink) = tone.colors(&dark);
     }
+}
+
+#[gpui::test]
+async fn gpui_test_context_updates_entity(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    struct State(usize);
+    let entity = cx.new(|_| State(0));
+    entity.update(cx, |s, cx| {
+        s.0 += 1;
+        cx.notify();
+    });
+    assert_eq!(entity.read_with(cx, |s, _| s.0), 1);
 }
