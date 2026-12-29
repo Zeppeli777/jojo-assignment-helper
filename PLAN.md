@@ -14,9 +14,9 @@
 
 - [x] **M0-1 类型层**：`ChatRequest` / `ChatResponse` / `Message` / `StreamEvent`，`Provider` trait（`complete` + `stream`）——抽象从第一天按多协议设计（Q6）。
 - [x] **M0-2 MockProvider**：脚本化确定性输出（按输入序列返回预置回复），作为默认 provider 与全部单测的假 LLM。
-- [x] **M0-3 OpenAI 兼容 Provider**：reqwest + eventsource-stream，SSE 增量解析（含半包/乱序分片）；`base_url` 可配，OpenAI/DeepSeek/本地 vLLM 通吃（Q6：Anthropic 后续另做，trait 已抽象）。
+- [x] **M0-3 OpenAI 兼容 Provider**：reqwest + eventsource-stream，SSE 增量解析（含半包/乱序分片）；`base_url` 可配，OpenAI/DeepSeek/本地 vLLM 通吃（Q6 的 Anthropic 支持见 M1-7）。
 - [x] **M0-4 重试与超时**：429/5xx 指数退避；流中断简单策略：报错上抛。
-- [x] **M0-5 CLI**：clap 子命令 `jojo chat`（REPL：读一行 → 流式打字机输出）；`--provider mock|openai`；key/base_url 走环境变量 + 配置文件；界面常显本会话 token 累计用量，用户自行决定何时终止（Q7，不做熔断）。
+- [x] **M0-5 CLI**：clap 子命令 `jojo chat`（REPL：读一行 → 流式打字机输出）；`--provider mock|magpie|openai|anthropic`；key/base_url 走环境变量 + 配置文件；界面常显本会话 token 累计用量，用户自行决定何时终止（Q7，不做熔断）。
 - [x] **M0-6 测试**：wiremock 回放 SSE 分片（半包/乱序）；MockProvider 确定性断言。
 - [x] **M0-7 tracing 接入**（`RUST_LOG` 控制）。
 - [x] **M0-8 开源基线**（Q2）：LICENSE（MIT，已落文件）+ GitHub Actions CI（fmt / clippy / test，windows + ubuntu 矩阵）+ README 英文摘要段。
@@ -31,7 +31,7 @@
 - [x] **M1-4 jojo-tools**：read / write / patch / **shell（Git Bash + PowerShell 双实现、配置切换、默认 Git Bash，S3）** / search(ignore) / **web fetch（Q8）**；shell 输出按 UTF-8 读取、工具层转码（UTF-16LE 探测）；结果截断 + 超时 kill。
 - [x] **M1-5 jojo-tui 基础版**：会话流 + 工具调用卡片 + 审批弹窗（y/n/edit，Edit 携带编辑后参数）；token 写 buffer、33ms 帧节流渲染；Esc 取消、Ctrl+C 退出。
 - [x] **M1-6 提示词模板**：handlebars 渲染 system prompt（默认模板内嵌，.hbs 可覆盖；strict 模式缺字段报错）。
-- [ ] **M1-7（可选，随时可插）AnthropicProvider**（Q6）——本轮未做；trait 已按多协议抽象，随时可插。
+- [x] **M1-7（可选）AnthropicProvider**（Q6）。沿用 `Provider::complete/stream`，对接原生 Messages 文本、图片、并行工具与结果、缓存用量。`wiremock` 和本地回环分片测试覆盖中文跨字节、交错工具参数、首段实时送达、断流与重试。CLI、TUI 和 GUI 统一通过 `jojo-app` 选择后端。
 
 **验收**：TUI 中对话式解题——读 workspace 文件、写文件、跑 shell、抓 URL；危险操作有拦截、有留痕。
 
@@ -40,9 +40,9 @@
 - [x] **M2-1 ArtifactStore**：`.jojo/assignments/<id>/` 目录协议（`assignment.json` / `artifacts/NN-name[.vN].ext` / `audit.log`），版本化命名，纯文件无锁、原子写（tmp+rename）、重启无损；`.jojo/` 进 git、可 diff（S2）；`init` 拒绝覆盖已存在作业。
 - [x] **M2-2 宏观 Phase 状态机**：Draft→Analyzing→Planning→Gathering→Generating→Reviewing→Revising→AwaitingApproval→Archived，enum+match 编译期拒绝非法转移（转移表全量测试）；`path_to` BFS 让自定义流水线可跳阶段；`paused`/`cursor` 落 assignment.json，任意状态可暂停/恢复/人工接管。
 - [x] **M2-3 Workflow 定义解析**：serde_yml（serde_yaml 的社区维护分支，API 兼容——选型落定）→ 节点（role / tools / inputs / outputs / loop_to / max_revisions / **checkpoint** / phase / output_ext / prompt）。
-- [x] **M2-4 WorkflowEngine + 节点卡点审批（Q9）**：YAML 标记 `checkpoint` 的节点完成后等人工确认（默认卡在 plan 后 / review 后 / 归档前）；**goal 模式**（`--goal`）自动推进全部节点，仅保留归档终检；「永不放行」清单在任何模式下硬拦；reviewer 的 `loop_to` = 修订循环体（打回才进、通过即跳过），`max_revisions` 用尽则退出循环；节点执行次数硬上限防自定义定义打乒乓。
-- [x] **M2-5 默认流水线**：analyze → plan → gather → generate → review(loop≤2) → revise → archive(human)，内嵌 YAML + handlebars 角色提示词。gather = 本地资料 + 本地搜索 + web fetch + **可插拔 `SearchProvider`**（免 key 源 DuckDuckGo / SearxNG / Wikipedia 已内置，`MultiSearchProvider` 失败自动切换 + 可选跨源合并；keyed 源 Tavily/Serper 有 key 再接）。产出定位**直接可交**（Q5）：reviewer 提示词含提交就绪检查（格式/完整性/引用）与 VERDICT 协议；生成声明为配置项（`disclaimer`，默认关）。
-- [x] **M2-6 CLI**：`jojo run <file> [--goal] [--workflow wf.yml]`、`jojo resume <id>`、`jojo artifacts ls/show/diff`；归档确认 = 工件清单 + 头部摘要 + diff 入口，y/N（S1）；不做预算熔断，随时 Ctrl+C、状态落盘可 resume（Q7）。
+- [x] **M2-4 WorkflowEngine + 节点卡点审批（Q9）**：YAML 标记 `checkpoint` 的节点完成后等人工确认（默认卡在 plan 和 review 后，最后一次 review 即归档前终检）；**goal 模式**（`--goal`）自动推进全部节点，仅保留归档终检；「永不放行」清单在任何模式下硬拦；reviewer 的 `loop_to` = 修订循环体（打回才进、通过即跳过），`max_revisions` 用尽则退出循环；节点执行次数硬上限防自定义定义打乒乓。
+- [x] **M2-5 默认流水线**。当前内嵌 YAML 为 `plan → solve → review`，打回时追加一次 `revise → review`。`--fast` 只运行 `solve`，自定义 YAML 支持额外阶段和角色。工具包含本地检索、web fetch 和可插拔 `SearchProvider`（DuckDuckGo / SearxNG / Wikipedia，支持失败切换与跨源合并）。审核提示词含提交就绪检查和 VERDICT 协议，生成声明由 `disclaimer` 控制，默认关。
+- [x] **M2-6 CLI**：`jojo run <file> [--goal] [--workflow wf.yml]`、`jojo resume <id> [--workflow wf.yml]`、`jojo artifacts ls/show/diff`；归档确认 = 工件清单 + 头部摘要 + diff 入口，y/N（S1）；不做预算熔断，随时 Ctrl+C、状态落盘可 resume（Q7）。
 - [x] **M2-7 断点恢复测试**：`kill_mid_run_then_resume_from_disk`——run 到一半 abort（模拟 kill -9），从磁盘重开 store 验证游标/阶段/工件自洽，再恢复续跑至归档。
 - [x] **M2-8 发布**（Q2）：tag 触发 release workflow（测试门禁 → release 构建 → tar.gz → softprops/action-gh-release），Windows/Linux 双平台二进制。
 
@@ -83,29 +83,37 @@
 - [x] **G0 前端共享层 `jojo-app`**：`Config`（迁出 src/config.rs）、`build_provider`、
   `ChannelApprover`（审批通道，TUI/GUI 共用）、`Host`（chat agent / workflow 引擎 /
   教学会话 / 费曼会话的统一装配）。CLI 与 TUI 已改为调用它，装配逻辑不再重复。
+  `work_channel` 串行处理教学确认、流水线和费曼会话，每个请求独立收取事件和审批回执。`Host` 提供作业列表、三个业务快照、图片、工件原文与跨版本逐行 Diff 的只读查询。
 - [x] **G1 GUI 骨架（egui/eframe 0.37）**：`jojo-gui` crate；后台 tokio runtime +
   命令/事件通道 + 帧驱动；会话面板（流式 token、工具卡片）、审批弹窗（批准/拒绝/
   编辑参数）、作业列表、设置面板、CJK 字体加载；`JOJO_GUI_SHOT` 自截图钩子做视觉验收。
-- [ ] **G2 教学面板**：步骤列表 + 标注截图大图 + 轨迹图 + 「我做好了」+ 进度（GUI 最大价值点）。
-- [ ] **G3 作业面板**：作业详情、节点进度、工件浏览（md 渲染 / diff）、run/resume + 卡点确认。
-- [ ] **G4 mastery 面板**：教练对话、概念卡、掌握度报告。
+- [x] **G2 教学面板**。步骤列表、断点与确认进度，标注截图和轨迹图等比缩放，多帧历史回放。桌面端只读取教学材料，确认「我做好了」时校验当前步骤并持久化。支持旧工件、仅文字步骤和 CLI 回放。
+- [x] **G3 作业面板**。原始要求、Phase 与节点状态、工件版本、Markdown / 原文 / 逐行 Diff、启动与恢复、批准 / 拒绝并暂停 / 查看差异。卡点落盘后才请求审批，恢复时重新确认，避免重跑已完成节点。旧作业按阶段、游标与工件找回待批节点。审批期间产物或输入工件变动须重新审阅，过期的窗口不能覆盖已归档状态。
+- [x] **G4 概念掌握面板**。逐概念状态与进度、费曼流式追问和提前总结、概念卡切换、掌握度报告。按轮次保存结构化判定，避免中途退出后混入上轮卡片。
 - [ ] **G5（可选）**：Host 事件序列化走 WebSocket，供 M5 的 web dashboard 复用。
+
+**桌面端离线验收**见 [README](README.md#m6-桌面端与离线验收)。`JOJO_GUI_SHOT` 目录模式在临时工作区内用脚本化 MockProvider 构造作业、修订和教学材料，逐场景捕获本应用的帧缓冲。浅色常规与深色紧凑各 16 张，覆盖五个面板、缩放、轨迹、回放、Markdown、Diff、卡片、报告和空状态。没有调用真实桌面后端或外部模型服务。
 
 ## 横切约定
 
 - **工具优先（Q1）**：能用成熟库就不手写；手写仅限本身就是产品差异化的业务逻辑（状态机协议、审批卡点、工件协议、验收器）。
-- 里程碑收尾：`cargo fmt` + `cargo clippy -- -D warnings` + `cargo test` 全绿；README 状态更新；打 tag `m0` / `m1` / …。
+- 里程碑收尾：`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` 全绿；README 状态更新；打 tag `m0` / `m1` / …。
 - 开源工程化（Q2）：CI 常绿是合入前提；M2 起每次 tag 出二进制。
-- 测试策略：状态机用转移表驱动测试；LLM 一律 MockProvider，wiremock 只测协议解析；computer-use 工具用录制回放测。
+- 测试策略：状态机用转移表驱动测试；LLM 一律 MockProvider，wiremock 与本机回环 HTTP 只测协议与传输；computer-use 工具用录制回放测。
 - 风险预案：结构化输出不稳 → 节点验收器 + 降温重试；TUI 卡顿 → buffer + 帧率节流；**computer-use 生态（Rust 侧 enigo / xcap / UIA）不成熟 → Windows 优先，视觉判定依赖多模态端点（已确认支持；无多模态环境降级文字步骤版）**；**免 key 搜索源 best-effort（页面结构变动会挂）→ keyed 源接口常备**；Windows 终端 → 以 Windows Terminal 为目标并在 README 注明。
 
 ## 当前状态
 
+- ✅ **2026-12-29 · M6 G0–G4 与 M1-7 已完成**。Windows 本地格式、严格 Clippy 和工作区测试全绿，**415 通过，0 失败，0 忽略**。其中 `jojo-app` 43 项（33 单测 + 10 集成）、`jojo-gui` 23 项、CLI 进程回归 5 项、TUI 14 项、Anthropic 本地协议 8 项。完成两套共 32 张自截图检查。
+- 可选后续包括 M5 的 REST 与 Dashboard、G5 的 WebSocket 事件传输及 M3-6 的 docx 导出。
+
+### 历史里程碑
+
+- ✅ 2026-11-04 **M6-G0/G1 起步**。抽出 `jojo-app` 共享前端层，接入 CLI/TUI，新增 egui 桌面端会话、审批、作业列表、设置和自截图。
+
 - ✅ 2026-11-04 **M4 完成（差异化大件）**：computer-use 工具集（xcap/enigo/UIA，Gui 第四权限级，后端 trait 化 + 录制回放测试）+ 多模态视觉回路（截图→决策→执行→留证）+ **教学可视化标注**（红圈/虚拟光标/操作轨迹/序号，自适应分辨率）+ 节点 GUI 执行模式 + `jojo teach` 手把手教学（标注版截图 + 轨迹图）与回放；**303 个测试全绿**。
 - ✅ 2026-11-04 **M3 完成（M3-6 可选未做）**：概念抽取（专业名词保留）+ 费曼教练（S5 结构化判定 / S4 追问上限可配可关 / 全程落盘）+ 概念卡 + 掌握度报告 + `jojo mastery start` CLI；**208 个测试全绿**。
-- ✅ 2026-11-03 **M2 完成（内核成立 ★）**：ArtifactStore（纯文件工件协议、状态即文件）+ 宏观 Phase 状态机（BFS path_to 支持跳阶段）+ WorkflowEngine（节点卡点 Q9 + goal 模式 + review 循环）+ 默认流水线七节点 + SearchProvider 三免 key 源 + CLI run/resume/artifacts（断点恢复、kill 后续跑）+ tag 发布 workflow。**185 个测试全绿**，fmt/clippy 干净。
-- ✅ 2026-11-03 **M1 完成**（M1-7 可选未做）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。
+- ✅ 2026-11-03 **M2 完成（内核成立 ★）**：ArtifactStore（纯文件工件协议、状态即文件）+ 宏观 Phase 状态机（BFS path_to 支持跳阶段）+ WorkflowEngine（节点卡点 Q9 + goal 模式 + review 循环）+ 当时的七节点默认流水线 + SearchProvider 三免 key 源 + CLI run/resume/artifacts（断点恢复、kill 后续跑）+ tag 发布 workflow。**185 个测试全绿**，fmt/clippy 干净。
+- ✅ 2026-11-03 **M1 完成**（当时暂缓 M1-7）：Tool 体系 + 微观 ReAct 状态机（转移表全量测试）+ 审批网关（glob 白名单/永不放行/audit log）+ jojo-tools 六件套（shell 双后端、UTF-8/UTF-16 转码、截断超时）+ handlebars 提示词 + jojo-tui（会话流/工具卡片/审批弹窗 y/n/edit、帧节流）；CLI `jojo chat --tools`（CLI y/n/e）与 `jojo tui` 两个前端就位。
 - ✅ 2026-11-03 **M0 完成**：T0/T1 通过；jojo-llm 类型层 + MockProvider + OpenAI 兼容流式 + 429/5xx 退避重试 + `jojo chat` REPL（mock 离线可演示）+ tracing + CI 基线。
 - ✅ 2026-11-01 workspace 骨架初始化；需求问卷 14 题全部回答完毕（[decisions.md](docs/decisions.md)）；遗留小项清零（MIT / 免费搜索链 / 多模态可用）。
-- ✅ 2026-11-04 **M6-G0/G1 完成**：抽出 `jojo-app` 共享前端层（CLI/TUI 已接入），新增 `jojo-gui` 桌面端骨架（egui 0.37：会话流 + 工具卡片 + 审批弹窗 + 作业列表 + CJK 字体 + 自截图验收钩子）。
-- ⏭️ 下一步：M6-G2 教学面板（截图墙/轨迹/进度）→ G3 作业面板 → G4 mastery；或 M5（可选）REST + Dashboard（axum，对齐 final-project API 语义，移植 React dashboard；工件量大了再上 rusqlite 索引）；可选补齐 M1-7 AnthropicProvider / M3-6 docx 导出。
