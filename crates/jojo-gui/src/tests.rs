@@ -210,6 +210,50 @@ async fn reconfigure_stays_in_the_offline_workspace_and_preserves_the_script() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn gui_bridge_reopens_persisted_workflow_and_denies_on_dropped_prompt() {
+    use crate::bridge::Bridge;
+    use jojo_app::work::{WorkCommand, WorkEvent, WorkOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let host = jojo_app::Host::offline(
+        dir.path(),
+        jojo_llm::MockProvider::with_replies(
+            "mock",
+            vec!["1. 观察".into(), "报告".into(), "VERDICT: PASS".into()],
+        ),
+    );
+    let bridge = Bridge::start(host.clone(), egui::Context::default());
+    let first = WorkCommand::Run {
+        id: "lab".into(),
+        title: "实验".into(),
+        source: "测量".into(),
+        goal: false,
+    };
+    let second = WorkCommand::Resume {
+        id: "lab".into(),
+        goal: false,
+    };
+    for (cmd, approve) in [(first, false), (second, true)] {
+        let mut events = bridge.work.submit(&host, cmd).unwrap();
+        let result = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                WorkEvent::Checkpoint(cp) if approve => cp.reply.send(true).unwrap(),
+                WorkEvent::Checkpoint(cp) => drop(cp),
+                WorkEvent::Finished(outcome) => break outcome.unwrap(),
+                _ => {}
+            }
+        };
+        assert_eq!(matches!(result, WorkOutcome::Archived), approve);
+        let snapshot = host.workflow_snapshot("lab").unwrap();
+        assert_eq!(snapshot.meta.paused, !approve);
+        assert_eq!(snapshot.versions("plan").len(), 1);
+    }
+}
+
 #[test]
 fn johnny_style_palettes_and_toggle() {
     use crate::theme::{ThemeMode, Tone};

@@ -55,7 +55,9 @@ impl JojoApp {
                             {
                                 self.panel = task.owner;
                             }
-                            ui.spinner();
+                            if self.workflow.checkpoint.is_none() {
+                                ui.spinner();
+                            }
                         } else if self.session.is_busy() {
                             if theme::jn_small_pill_button(ui, "取消", Tone::Error, &p).clicked()
                             {

@@ -60,6 +60,13 @@ impl Document {
         }
     }
 
+    pub fn open_comparison(&mut self, host: &Host, data: &WorkflowSnapshot, preferred: &str) {
+        if let Some((_, file)) = data.comparison(preferred) {
+            self.select(host, data, Some(file));
+            self.compare(host, data);
+        }
+    }
+
     fn compare(&mut self, host: &Host, data: &WorkflowSnapshot) {
         let Some(file) = &self.file else { return };
         self.mode = Mode::Diff;

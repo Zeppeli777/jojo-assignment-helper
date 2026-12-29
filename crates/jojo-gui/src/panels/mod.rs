@@ -30,7 +30,7 @@ impl Panel {
         match self {
             Self::Chat => "会话",
             Self::Teach => "跟做教学",
-            Self::Workflow => "作业工件",
+            Self::Workflow => "作业流水线",
             Self::Settings => "设置",
         }
     }
@@ -121,6 +121,13 @@ impl JojoApp {
                     self.select(&id);
                     self.refresh_assignments();
                 }
+                WorkEvent::Checkpoint(prompt) => {
+                    let id = task.id.clone();
+                    self.select(&id);
+                    self.workflow.checkpoint = Some(prompt);
+                    self.panel = Panel::Workflow;
+                    self.refresh_assignments();
+                }
                 WorkEvent::LessonSaved(snapshot) => self.teaching.load(snapshot),
                 WorkEvent::Approval(prompt) => {
                     self.session.push_approval(prompt);
@@ -129,6 +136,10 @@ impl JojoApp {
                     let owner = task.owner;
                     let id = task.id.clone();
                     self.task = None;
+                    if owner == Panel::Workflow && (result.is_ok() || self.workflow.draft.is_none())
+                    {
+                        self.select(&id);
+                    }
                     if owner == Panel::Teach && result.is_ok() {
                         self.assignment = self.host.workflow_snapshot(&id).ok();
                     }
@@ -142,7 +153,7 @@ impl JojoApp {
                         }
                     }));
                 }
-                WorkEvent::Coach(_) | WorkEvent::Checkpoint(_) => {}
+                WorkEvent::Coach(_) => {}
             }
         }
     }
@@ -158,6 +169,7 @@ impl JojoApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.panel.title()).strong().size(21.0));
                 if self.panel != Panel::Settings
+                    && !(self.panel == Panel::Workflow && self.workflow.draft.is_some())
                     && let Some(data) = &self.assignment
                 {
                     ui.separator();
@@ -192,9 +204,14 @@ impl JojoApp {
             ui.add_space(3.0);
             match self.panel {
                 Panel::Settings => self.settings(ui, &p),
-                Panel::Workflow if self.assignment.is_some() => self.workflow(ui, &p),
+                Panel::Workflow => self.workflow(ui, &p),
                 Panel::Teach if self.assignment.is_some() => self.teach(ui, &p),
-                _ => empty(ui, &p, "尚未选择作业", "从作业列表选择一项。"),
+                _ => empty(
+                    ui,
+                    &p,
+                    "尚未选择作业",
+                    "从作业列表选择一项，或新建作业开始。",
+                ),
             }
         });
     }
