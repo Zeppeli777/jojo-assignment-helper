@@ -144,6 +144,12 @@ pub enum EngineError {
     #[error("节点 {id} 产出为空")]
     EmptyOutput { id: String },
 
+    #[error("待确认卡点 {0} 与当前流水线或工件不一致，请检查原定义和文件")]
+    InvalidCheckpoint(String),
+
+    #[error("审批期间节点 {0} 的工件发生变化，请恢复作业并重新审阅")]
+    CheckpointChanged(String),
+
     #[error("节点 {id} 未配置主输出（outputs 为空且无 id 兜底）")]
     NoOutput { id: String },
 

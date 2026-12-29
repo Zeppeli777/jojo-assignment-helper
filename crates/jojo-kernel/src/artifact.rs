@@ -45,18 +45,35 @@ pub struct AssignmentMeta {
     /// 引擎游标：下一个待执行节点的下标（断点恢复的权威位置）。
     #[serde(default)]
     pub cursor: u32,
+    /// 已实际执行的节点。跳过的修订节点不能靠 cursor 判定为已完成。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_nodes: Vec<String>,
+    /// 工件已落盘、尚未确认的卡点。重启时继续审阅同一版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<PendingCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// 数字游标对应的节点顺序，用于识别同名 YAML 增删或重排节点。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_order: Vec<String>,
     /// 逻辑名 → 序号（首次保存时分配，之后稳定）。
     #[serde(default)]
     pub artifact_seq: BTreeMap<String, u32>,
 }
 
 /// 一个工件的引用（逻辑坐标，不含内容）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRef {
     pub seq: u32,
     pub name: String,
     pub ext: String,
     pub version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingCheckpoint {
+    pub node: String,
+    pub artifact: ArtifactRef,
 }
 
 impl ArtifactRef {
@@ -95,6 +112,12 @@ pub enum ArtifactError {
 
     #[error("作业 {id} 的 assignment.json 损坏: {reason}")]
     Corrupt { id: String, reason: String },
+
+    #[error("作业需要流水线 {expected}，当前为 {actual}")]
+    WorkflowMismatch { expected: String, actual: String },
+
+    #[error("流水线 {0} 的节点顺序已变化，请使用作业原始定义恢复")]
+    NodeOrderChanged(String),
 
     /// 阶段转移非法（来自 [`crate::phase`]）。
     #[error("阶段转移非法: {0}")]
@@ -136,6 +159,16 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 impl ArtifactStore {
+    fn validate_id(id: &str) -> Result<(), ArtifactError> {
+        if id.trim().is_empty() || id == "." || id.contains(['/', '\\', ':']) || id.contains("..") {
+            return Err(ArtifactError::Corrupt {
+                id: id.to_string(),
+                reason: "id 为空或含非法路径字符".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// 新建作业：建目录、写 assignment.json。
     pub fn init(
         workspace: &Path,
@@ -143,12 +176,7 @@ impl ArtifactStore {
         title: &str,
         source: &str,
     ) -> Result<Self, ArtifactError> {
-        if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
-            return Err(ArtifactError::Corrupt {
-                id: id.to_string(),
-                reason: "id 含非法字符（不能有路径分隔符或 ..）".into(),
-            });
-        }
+        Self::validate_id(id)?;
         let root = workspace.join(ASSIGNMENTS_DIR).join(id);
         if root.join("assignment.json").exists() {
             return Err(ArtifactError::Exists {
@@ -167,6 +195,10 @@ impl ArtifactStore {
             paused: false,
             revision: 0,
             cursor: 0,
+            completed_nodes: Vec::new(),
+            checkpoint: None,
+            workflow: None,
+            node_order: Vec::new(),
             artifact_seq: BTreeMap::new(),
         };
         let mut store = Self { root, meta };
@@ -176,6 +208,7 @@ impl ArtifactStore {
 
     /// 打开既有作业（进程重启/恢复的入口：状态全从文件读）。
     pub fn open(workspace: &Path, id: &str) -> Result<Self, ArtifactError> {
+        Self::validate_id(id)?;
         let root = workspace.join(ASSIGNMENTS_DIR).join(id);
         let meta_path = root.join("assignment.json");
         if !meta_path.exists() {
@@ -184,13 +217,24 @@ impl ArtifactStore {
                 dir: root,
             });
         }
-        let text = std::fs::read_to_string(&meta_path)?;
+        let meta = Self::read_meta(&meta_path, id)?;
+        Ok(Self { root, meta })
+    }
+
+    fn read_meta(path: &Path, id: &str) -> Result<AssignmentMeta, ArtifactError> {
+        let text = std::fs::read_to_string(path)?;
         let meta: AssignmentMeta =
             serde_json::from_str(&text).map_err(|e| ArtifactError::Corrupt {
                 id: id.to_string(),
                 reason: e.to_string(),
             })?;
-        Ok(Self { root, meta })
+        if meta.id != id {
+            return Err(ArtifactError::Corrupt {
+                id: id.into(),
+                reason: "目录与元数据中的作业 ID 不一致".into(),
+            });
+        }
+        Ok(meta)
     }
 
     /// 列出全部作业 id（字典序）。
@@ -271,6 +315,67 @@ impl ArtifactStore {
     pub fn set_cursor(&mut self, cursor: u32) -> Result<(), ArtifactError> {
         self.meta.cursor = cursor;
         self.flush_meta()
+    }
+
+    /// 首个节点执行前就记录定义，避免它中途退出后丢失极速或自定义流程。
+    pub fn bind_workflow(
+        &mut self,
+        workflow: &str,
+        nodes: Vec<String>,
+    ) -> Result<(), ArtifactError> {
+        if let Some(name) = &self.meta.workflow {
+            if name != workflow {
+                return Err(ArtifactError::WorkflowMismatch {
+                    expected: name.clone(),
+                    actual: workflow.into(),
+                });
+            }
+            if !self.meta.node_order.is_empty() {
+                if self.meta.node_order != nodes {
+                    return Err(ArtifactError::NodeOrderChanged(workflow.to_owned()));
+                }
+                return Ok(());
+            }
+        }
+        self.meta.workflow = Some(workflow.to_owned());
+        self.meta.node_order = nodes;
+        self.flush_meta()
+    }
+
+    /// 游标、执行记录与待审批版本必须在同一次元数据写入中更新。
+    pub fn finish_node(
+        &mut self,
+        node: &str,
+        next: u32,
+        checkpoint: Option<ArtifactRef>,
+    ) -> Result<(), ArtifactError> {
+        if !self.meta.completed_nodes.iter().any(|n| n == node) {
+            self.meta.completed_nodes.push(node.to_owned());
+        }
+        self.meta.cursor = next;
+        self.meta.checkpoint = checkpoint.map(|artifact| PendingCheckpoint {
+            node: node.to_owned(),
+            artifact,
+        });
+        self.meta.paused = self.meta.checkpoint.is_some();
+        self.flush_meta()
+    }
+
+    /// 等待审批时，其他前端也可能保存进度。允许新增无关工件，但旧窗口
+    /// 不得覆盖已更新的要求、游标或其他窗口完成的审批。
+    pub fn approve_checkpoint(&mut self) -> Result<bool, ArtifactError> {
+        let current = Self::read_meta(&self.assignment_path(), self.id())?;
+        let mut expected = self.meta.clone();
+        expected.updated_ms = current.updated_ms;
+        expected.artifact_seq.clone_from(&current.artifact_seq);
+        if current.checkpoint.is_none() || current != expected {
+            return Ok(false);
+        }
+        self.meta = current;
+        self.meta.checkpoint = None;
+        self.meta.paused = false;
+        self.flush_meta()?;
+        Ok(true)
     }
 
     pub fn bump_revision(&mut self) -> Result<u32, ArtifactError> {
@@ -467,6 +572,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         (dir, path)
+    }
+
+    #[test]
+    fn stale_approval_never_rewinds_another_window_or_discards_unrelated_artifacts() {
+        let (_guard, path) = ws();
+        let mut pending = ArtifactStore::init(&path, "hw", "实验", "题目").unwrap();
+        let report = pending.save_artifact("report", "md", "正文").unwrap();
+        pending.finish_node("solve", 1, Some(report)).unwrap();
+        let open = || ArtifactStore::open(&path, "hw").unwrap();
+        let mut second_window = open();
+        let card = open().save_artifact("card-01", "md", "复习卡").unwrap();
+        assert!(pending.approve_checkpoint().unwrap());
+        pending.set_phase(Phase::Archived).unwrap();
+        let saved = open();
+        assert_eq!(saved.meta().artifact_seq.get("card-01"), Some(&card.seq));
+        assert!(!second_window.approve_checkpoint().unwrap());
+        assert_eq!(open().meta(), saved.meta());
+    }
+
+    #[test]
+    fn assignment_id_must_match_its_directory() {
+        let (_guard, path) = ws();
+        let a = ArtifactStore::init(&path, "a", "实验一", "x").unwrap();
+        let b = ArtifactStore::init(&path, "b", "实验二", "y").unwrap();
+        std::fs::copy(a.assignment_path(), b.assignment_path()).unwrap();
+        assert!(matches!(
+            ArtifactStore::open(&path, "b"),
+            Err(ArtifactError::Corrupt { .. })
+        ));
     }
 
     #[test]

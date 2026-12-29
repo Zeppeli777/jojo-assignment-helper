@@ -14,7 +14,11 @@ use super::{EngineError, NodeOutcome, WorkflowEngine, verdict};
 
 impl WorkflowEngine {
     /// 执行单个节点：阶段推进 → 工具子集 → 提示词 → agent → 判定。
-    pub(super) async fn run_node(&mut self, node: &NodeDef) -> Result<NodeOutcome, EngineError> {
+    pub(super) async fn run_node(
+        &mut self,
+        node: &NodeDef,
+        started: &mut impl FnMut(&NodeDef, &jojo_kernel::ArtifactStore),
+    ) -> Result<NodeOutcome, EngineError> {
         // 1. 阶段推进：沿 BFS 最短路走到节点声明阶段（不可达才报错，不落盘）
         let from = self.store.phase();
         let path = from
@@ -27,6 +31,7 @@ impl WorkflowEngine {
         for event in path {
             self.store.advance(event)?;
         }
+        started(node, &self.store);
         tracing::info!(
             node = %node.id,
             role = %node.role.as_str(),

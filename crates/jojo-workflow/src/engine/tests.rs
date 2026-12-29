@@ -177,8 +177,7 @@ nodes:
     let reopened = ArtifactStore::open(&ws, "hw1").unwrap();
     assert!(reopened.is_paused());
     let mut eng2 = engine(def, reopened, provider, false, Arc::new(AutoConfirm));
-    eng2.store_mut().set_paused(false).unwrap();
-    let outcome = eng2.run().await.unwrap();
+    let outcome = eng2.resume().await.unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(eng2.store().phase(), Phase::Archived);
 }
@@ -627,12 +626,67 @@ async fn default_pipeline_runs_in_three_calls_with_goal_mode() {
     // 确认归档后直接完成
     let reopened = ArtifactStore::open(&ws, "hw1").unwrap();
     let mut eng2 = engine(def, reopened, provider, true, Arc::new(AutoConfirm));
-    eng2.store_mut().set_paused(false).unwrap();
-    assert_eq!(eng2.run().await.unwrap(), RunOutcome::Completed);
+    assert_eq!(eng2.resume().await.unwrap(), RunOutcome::Completed);
     assert_eq!(eng2.store().phase(), Phase::Archived);
     assert!(eng2.store().latest("plan").is_some());
     assert!(eng2.store().latest("report").is_some());
     assert!(eng2.store().latest("review").is_some());
+}
+
+#[tokio::test]
+async fn interrupting_first_fast_node_preserves_the_workflow_before_any_artifact() {
+    let (_guard, workspace) = ws();
+    let store = ArtifactStore::init(&workspace, "hw", "练习", "题目").unwrap();
+    let provider = Arc::new(
+        MockProvider::with_replies("mock", vec!["报告".into()])
+            .chunk_delay(std::time::Duration::from_secs(30)),
+    );
+    let mut original = engine(
+        crate::fast_definition().unwrap(),
+        store,
+        provider,
+        false,
+        Arc::new(AutoConfirm),
+    );
+    let (started, mut wait) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        original
+            .resume_observed(|_, _| {
+                let _ = started.send(());
+            })
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), wait.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    task.abort();
+    let _ = task.await;
+    let open = || ArtifactStore::open(&workspace, "hw").unwrap();
+    assert_eq!(open().meta().workflow.as_deref(), Some("fast-assignment"));
+    assert!(open().list().is_empty());
+    let mut wrong = engine(
+        crate::default_definition().unwrap(),
+        open(),
+        scripted(vec![]),
+        false,
+        Arc::new(AutoConfirm),
+    );
+    assert!(matches!(
+        wrong.run().await,
+        Err(EngineError::Artifact(
+            jojo_kernel::ArtifactError::WorkflowMismatch { .. }
+        ))
+    ));
+    let mut resumed = engine(
+        crate::fast_definition().unwrap(),
+        open(),
+        scripted(vec!["报告".into()]),
+        false,
+        Arc::new(AutoConfirm),
+    );
+    assert_eq!(resumed.run().await.unwrap(), RunOutcome::Completed);
+    assert_eq!(open().list().len(), 1);
 }
 
 #[tokio::test]
