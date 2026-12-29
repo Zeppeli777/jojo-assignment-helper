@@ -35,7 +35,7 @@ pub enum TeachCmd {
         /// 截图不加教学标注（红圈/虚拟光标/轨迹），只留原图
         #[arg(long)]
         no_annotate: bool,
-        /// LLM 后端：mock | openai
+        /// LLM 后端：mock | magpie | openai | anthropic
         #[arg(long)]
         provider: Option<String>,
         /// 模型名

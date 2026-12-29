@@ -1,12 +1,12 @@
 //! Provider 装配：CLI / TUI / GUI 共用同一份构造逻辑。
 //!
-//! 支持 `mock`（离线演示）、`magpie`（本机网关零 key 预设）、`openai`（任意兼容端点；本机地址允许省略 key）。
+//! 支持 `mock`（离线）、`magpie`、`openai`（兼容端点）及 `anthropic`（原生 Messages）。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use jojo_llm::{MockProvider, OpenAiProvider, Provider};
+use jojo_llm::{AnthropicProvider, MockProvider, OpenAiProvider, Provider};
 
 use crate::Config;
 
@@ -41,7 +41,18 @@ pub fn build_provider(cfg: &Config, mock_chunk_delay_ms: u64) -> Result<Arc<dyn 
                 .build()?;
             Ok(Arc::new(provider))
         }
-        other => bail!("未知 provider：{other:?}（可选：mock | magpie | openai）"),
+        "anthropic" => {
+            let Some(key) = cfg.api_key.as_deref().filter(|s| !s.trim().is_empty()) else {
+                bail!("anthropic 后端需要 API key，请设置 JOJO_API_KEY");
+            };
+            Ok(Arc::new(
+                AnthropicProvider::builder(key)
+                    .base_url(cfg.base_url_or_default())
+                    .default_model(cfg.model_or_default())
+                    .build()?,
+            ))
+        }
+        other => bail!("未知 provider：{other:?}（可选：mock | magpie | openai | anthropic）"),
     }
 }
 
@@ -95,5 +106,23 @@ mod tests {
             Ok(_) => panic!("未知 provider 应报错"),
         };
         assert!(err.to_string().contains("未知 provider"), "实际 {err}");
+    }
+
+    #[test]
+    fn anthropic_requires_an_explicit_provider_and_key() {
+        let mut cfg = Config {
+            provider: Some("anthropic".into()),
+            ..Default::default()
+        };
+        assert_eq!(cfg.base_url_or_default(), "https://api.anthropic.com/v1");
+        assert!(cfg.model_or_default().starts_with("claude-"));
+        for (key, valid) in [(None, false), (Some("  "), false), (Some("test-key"), true)] {
+            cfg.api_key = key.map(String::from);
+            let result = build_provider(&cfg, 0);
+            assert_eq!(result.is_ok(), valid);
+            if let Ok(provider) = result {
+                assert_eq!(provider.name(), "anthropic");
+            }
+        }
     }
 }

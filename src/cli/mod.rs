@@ -21,7 +21,6 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use jojo_app::Config;
 
-use common::apply_provider_overrides;
 use mastery::MasteryCmd;
 use run::ArtifactsCmd;
 use teach::TeachCmd;
@@ -45,13 +44,13 @@ pub enum Command {
         /// 要问或要做的任务
         #[arg(required = true)]
         prompt: Vec<String>,
-        /// LLM 后端：mock | magpie | openai
+        /// LLM 后端：mock | magpie | openai | anthropic
         #[arg(long)]
         provider: Option<String>,
         /// 模型名
         #[arg(long)]
         model: Option<String>,
-        /// OpenAI 兼容 base_url
+        /// API 地址前缀（包含 /v1）
         #[arg(long)]
         base_url: Option<String>,
         /// system prompt
@@ -74,13 +73,13 @@ pub enum Command {
 
     /// 交互式对话 REPL（默认启用工具 + 多轮记忆 + 流式输出）
     Chat {
-        /// LLM 后端：mock | magpie | openai
+        /// LLM 后端：mock | magpie | openai | anthropic
         #[arg(long)]
         provider: Option<String>,
         /// 模型名
         #[arg(long)]
         model: Option<String>,
-        /// OpenAI 兼容 base_url
+        /// API 地址前缀（包含 /v1）
         #[arg(long)]
         base_url: Option<String>,
         /// system prompt
@@ -146,13 +145,13 @@ pub enum Command {
         /// 自动放行工具与卡点（黑名单仍硬拦）
         #[arg(short = 'y', long)]
         yes: bool,
-        /// LLM 后端：mock | magpie | openai
+        /// LLM 后端：mock | magpie | openai | anthropic
         #[arg(long)]
         provider: Option<String>,
         /// 模型名
         #[arg(long)]
         model: Option<String>,
-        /// OpenAI 兼容 base_url
+        /// API 地址前缀（包含 /v1）
         #[arg(long)]
         base_url: Option<String>,
     },
@@ -169,13 +168,13 @@ pub enum Command {
         /// 自动放行工具与卡点（黑名单仍硬拦）
         #[arg(short = 'y', long)]
         yes: bool,
-        /// LLM 后端：mock | magpie | openai
+        /// LLM 后端：mock | magpie | openai | anthropic
         #[arg(long)]
         provider: Option<String>,
         /// 模型名
         #[arg(long)]
         model: Option<String>,
-        /// OpenAI 兼容 base_url
+        /// API 地址前缀（包含 /v1）
         #[arg(long)]
         base_url: Option<String>,
     },
@@ -221,8 +220,7 @@ pub async fn dispatch() -> Result<()> {
             yes,
             shell_backend,
         } => {
-            let mut cfg = Config::load();
-            apply_provider_overrides(&mut cfg, provider, model, base_url);
+            let mut cfg = Config::load_for(provider, model, base_url);
             if let Some(s) = system {
                 cfg.system = Some(s);
             }
@@ -247,9 +245,8 @@ pub async fn dispatch() -> Result<()> {
             yes,
             shell_backend,
         } => {
-            let mut cfg = Config::load();
+            let mut cfg = Config::load_for(provider, model, base_url);
             // CLI 参数 > 环境变量 > 配置文件
-            apply_provider_overrides(&mut cfg, provider, model, base_url);
             if let Some(s) = system {
                 cfg.system = Some(s);
             }
@@ -273,8 +270,7 @@ pub async fn dispatch() -> Result<()> {
             shell_backend,
             yes,
         } => {
-            let mut cfg = Config::load();
-            apply_provider_overrides(&mut cfg, provider, model, base_url);
+            let mut cfg = Config::load_for(provider, model, base_url);
             if let Some(s) = system {
                 cfg.system = Some(s);
             }
@@ -298,11 +294,10 @@ pub async fn dispatch() -> Result<()> {
             model,
             base_url,
         } => {
-            let mut cfg = Config::load();
+            let mut cfg = Config::load_for(provider, model, base_url);
             if let Some(w) = workflow {
                 cfg.workflow = Some(w);
             }
-            apply_provider_overrides(&mut cfg, provider, model, base_url);
             run::run_workflow(&cfg, &assignment, id, title, goal, fast, yes).await
         }
         Command::Resume {
@@ -314,8 +309,7 @@ pub async fn dispatch() -> Result<()> {
             model,
             base_url,
         } => {
-            let mut cfg = Config::load();
-            apply_provider_overrides(&mut cfg, provider, model, base_url);
+            let mut cfg = Config::load_for(provider, model, base_url);
             if let Some(w) = workflow {
                 cfg.workflow = Some(w);
             }
@@ -325,45 +319,39 @@ pub async fn dispatch() -> Result<()> {
             let cfg = Config::load();
             run::artifacts_cmd(&cfg, cmd).await
         }
-        Command::Mastery { cmd } => {
-            let mut cfg = Config::load();
-            match cmd {
-                MasteryCmd::Start {
-                    id,
-                    max_followups,
-                    reextract,
-                    provider,
-                    model,
-                } => {
-                    apply_provider_overrides(&mut cfg, provider, model, None);
-                    mastery::mastery_start(&cfg, &id, max_followups, reextract).await
-                }
+        Command::Mastery { cmd } => match cmd {
+            MasteryCmd::Start {
+                id,
+                max_followups,
+                reextract,
+                provider,
+                model,
+            } => {
+                let cfg = Config::load_for(provider, model, None);
+                mastery::mastery_start(&cfg, &id, max_followups, reextract).await
             }
-        }
-        Command::Teach { cmd } => {
-            let mut cfg = Config::load();
-            match cmd {
-                TeachCmd::Start {
-                    id,
-                    steps_file,
+        },
+        Command::Teach { cmd } => match cmd {
+            TeachCmd::Start {
+                id,
+                steps_file,
+                max_demo_steps,
+                no_annotate,
+                provider,
+                model,
+            } => {
+                let cfg = Config::load_for(provider, model, None);
+                teach::teach(
+                    &cfg,
+                    &id,
+                    steps_file.as_deref(),
                     max_demo_steps,
-                    no_annotate,
-                    provider,
-                    model,
-                } => {
-                    apply_provider_overrides(&mut cfg, provider, model, None);
-                    teach::teach(
-                        &cfg,
-                        &id,
-                        steps_file.as_deref(),
-                        max_demo_steps,
-                        !no_annotate,
-                    )
-                    .await
-                }
-                TeachCmd::Replay { id } => teach::teach_replay(&cfg, &id).await,
+                    !no_annotate,
+                )
+                .await
             }
-        }
+            TeachCmd::Replay { id } => teach::teach_replay(&Config::load(), &id).await,
+        },
         Command::Vault { cmd } => vault::vault_cmd(cmd),
     }
 }

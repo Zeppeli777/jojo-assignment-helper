@@ -6,9 +6,9 @@
 //! 文件不存在不是错误（全部走默认值 + 环境变量）。
 //!
 //! 环境变量：
-//! - `JOJO_PROVIDER`：mock | openai
+//! - `JOJO_PROVIDER`：mock | magpie | openai | anthropic
 //! - `JOJO_API_KEY`：API key（也可写在配置文件里，但不推荐）
-//! - `JOJO_BASE_URL`：OpenAI 兼容端点，如 `https://api.deepseek.com/v1`
+//! - `JOJO_BASE_URL`：提供方 API 前缀（包含 /v1）
 //! - `JOJO_MODEL`：模型名
 //! - `JOJO_SYSTEM`：system prompt
 
@@ -82,7 +82,37 @@ impl Config {
 
     /// 从指定路径加载配置（环境变量叠加）。
     pub fn load_from(path: &Path) -> Self {
-        let file = match std::fs::read_to_string(path) {
+        Self::merge_with(Self::read_file(path), |key| std::env::var(key).ok())
+    }
+
+    /// 合并前就确定最终协议，防止 CLI 切换协议时沿用其他网关的地址或密钥。
+    pub fn load_for(
+        provider: Option<String>,
+        model: Option<String>,
+        base_url: Option<String>,
+    ) -> Self {
+        let file = Self::read_file(&default_config_path());
+        let env_provider = std::env::var("JOJO_PROVIDER")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let switched = provider
+            .as_ref()
+            .zip(env_provider.as_ref())
+            .is_some_and(|(p, e)| (p == "anthropic") != (e == "anthropic"));
+        Self::merge_with(file, |key| {
+            let env = || std::env::var(key).ok();
+            match key {
+                "JOJO_PROVIDER" => provider.clone().or_else(env),
+                "JOJO_MODEL" if model.is_some() || switched => model.clone(),
+                "JOJO_BASE_URL" if base_url.is_some() || switched => base_url.clone(),
+                "JOJO_API_KEY" if switched => None,
+                _ => env(),
+            }
+        })
+    }
+
+    fn read_file(path: &Path) -> Option<FileConfig> {
+        match std::fs::read_to_string(path) {
             Ok(text) => match toml::from_str::<FileConfig>(&text) {
                 Ok(cfg) => Some(cfg),
                 Err(e) => {
@@ -91,21 +121,15 @@ impl Config {
                 }
             },
             Err(_) => None, // 文件不存在：正常，走默认值
-        };
-        Self::merge(file)
+        }
     }
 
-    /// 文件配置 + 环境变量叠加（环境变量优先；空值视为未设置）。
-    fn merge(file: Option<FileConfig>) -> Self {
-        Self::merge_with(file, |key| std::env::var(key).ok())
-    }
-
-    /// 同 [`Self::merge`]，但环境变量来源可注入（测试用，避免受真实环境影响）。
+    /// 文件配置 + 可注入的环境变量（环境变量优先，空值视为未设置）。
     pub(crate) fn merge_with(
         file: Option<FileConfig>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Self {
-        let file = file.unwrap_or_default();
+        let mut file = file.unwrap_or_default();
         let env = |key: &str| env(key).filter(|v| !v.is_empty());
         // 布尔环境变量："1"/"true"/"yes" 为真
         let env_bool = |key: &str| {
@@ -115,8 +139,17 @@ impl Config {
                 _ => None,
             })
         };
+        let provider = env("JOJO_PROVIDER");
+        if let Some(name) = &provider
+            && (name == "anthropic") != (file.provider.as_deref() == Some("anthropic"))
+        {
+            // 不把另一个协议在配置文件中的地址、密钥或模型带到新协议。
+            file.base_url = None;
+            file.api_key = None;
+            file.model = None;
+        }
         Config {
-            provider: env("JOJO_PROVIDER").or(file.provider),
+            provider: provider.or(file.provider),
             model: env("JOJO_MODEL").or(file.model),
             base_url: env("JOJO_BASE_URL").or(file.base_url),
             api_key: env("JOJO_API_KEY").or(file.api_key),
@@ -142,15 +175,15 @@ impl Config {
         }
     }
 
-    /// 模型名（`magpie` 预设默认 `minimax-code/MiniMax-M3.1-Flash`，其余默认 `gpt-4o-mini`）。
+    /// 模型名。显式设置优先，否则按提供方选用预设。
     pub fn model_or_default(&self) -> String {
-        self.model.clone().unwrap_or_else(|| {
-            if self.provider_name() == "magpie" {
-                "minimax-code/MiniMax-M3.1-Flash".to_string()
-            } else {
-                "gpt-4o-mini".to_string()
-            }
-        })
+        self.model
+            .clone()
+            .unwrap_or_else(|| match self.provider_name() {
+                "magpie" => "minimax-code/MiniMax-M3.1-Flash".to_string(),
+                "anthropic" => "claude-sonnet-4-6".to_string(),
+                _ => "gpt-4o-mini".to_string(),
+            })
     }
 
     /// 是否自动放行非只读工具与卡点（`--yes` / `JOJO_AUTO_APPROVE`；黑名单仍硬拦）。
@@ -181,15 +214,15 @@ impl Config {
             .unwrap_or_default()
     }
 
-    /// OpenAI 兼容端点 base_url（`magpie` 预设默认 `http://127.0.0.1:3425/v1`，其余默认 OpenAI 官方）。
+    /// 各协议的 API 前缀。
     pub fn base_url_or_default(&self) -> String {
-        self.base_url.clone().unwrap_or_else(|| {
-            if self.provider_name() == "magpie" {
-                "http://127.0.0.1:3425/v1".to_string()
-            } else {
-                "https://api.openai.com/v1".to_string()
-            }
-        })
+        self.base_url
+            .clone()
+            .unwrap_or_else(|| match self.provider_name() {
+                "magpie" => "http://127.0.0.1:3425/v1".to_string(),
+                "anthropic" => jojo_llm::AnthropicProvider::DEFAULT_BASE_URL.to_string(),
+                _ => "https://api.openai.com/v1".to_string(),
+            })
     }
 }
 
@@ -212,6 +245,22 @@ mod tests {
         assert_eq!(cfg.provider_name(), "mock");
         assert_eq!(cfg.model_or_default(), "gpt-4o-mini");
         assert_eq!(cfg.base_url_or_default(), "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn switching_protocols_does_not_inherit_a_different_gateway() {
+        for (old, new) in [("magpie", "anthropic"), ("anthropic", "openai")] {
+            let file = FileConfig {
+                provider: Some(old.into()),
+                model: Some("other".into()),
+                base_url: Some("http://localhost:3425/v1".into()),
+                api_key: Some("other-key".into()),
+                ..Default::default()
+            };
+            let cfg = Config::merge_with(Some(file), fake_env(&[("JOJO_PROVIDER", new)]));
+            assert_eq!(cfg.provider_name(), new);
+            assert_eq!((cfg.model, cfg.base_url, cfg.api_key), (None, None, None));
+        }
     }
 
     #[test]

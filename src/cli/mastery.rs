@@ -29,7 +29,7 @@ pub enum MasteryCmd {
         /// 强制重新抽取概念（忽略已存清单）
         #[arg(long)]
         reextract: bool,
-        /// LLM 后端：mock | openai
+        /// LLM 后端：mock | magpie | openai | anthropic
         #[arg(long)]
         provider: Option<String>,
         /// 模型名

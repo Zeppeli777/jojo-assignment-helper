@@ -2,7 +2,7 @@
 //!
 //! 目的：CLI / TUI / GUI 三个前端只写「收输入 + 画界面」，其余装配全部共用：
 //! - [`Config`]：`jojo.toml` + `JOJO_*` 环境变量（各前端同一套）
-//! - [`build_provider`]：mock / OpenAI 兼容 选型
+//! - [`build_provider`]：mock / OpenAI 兼容 / Anthropic 选型
 //! - [`ChannelApprover`]：审批请求 → 前端弹窗 → oneshot 回执（TUI/GUI 通用）
 //! - [`Host`]：chat agent / workflow 引擎 / 教学会话 / 费曼会话的统一装配
 //! - [`work`]：作业、教学、掌握度命令和回执，以及从工件重建的只读快照

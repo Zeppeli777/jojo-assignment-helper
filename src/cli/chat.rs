@@ -25,7 +25,7 @@ pub async fn chat_repl(
     info!(provider = %provider_name, model = %model, "启动 chat REPL");
 
     println!("jojo chat --no-tools — provider={provider_name} model={model}");
-    if provider_name == "openai" || provider_name == "magpie" {
+    if provider_name != "mock" {
         println!("端点: {}", cfg.base_url_or_default());
     }
     println!("输入消息开始对话；/help 查看命令，Ctrl+D 或 /exit 退出。");
