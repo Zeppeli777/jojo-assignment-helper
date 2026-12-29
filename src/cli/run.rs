@@ -21,6 +21,7 @@ use jojo_workflow::{
 };
 
 use super::common::CliApprover;
+use jojo_app::work::title_from;
 use jojo_app::{Config, EngineOptions, Host};
 
 #[derive(Subcommand)]
@@ -79,18 +80,6 @@ fn read_assignment(path: &str) -> Result<String> {
         return Ok(text);
     }
     std::fs::read_to_string(path).with_context(|| format!("读取作业文件失败: {path}"))
-}
-
-/// 标题：首行非空文本（去 BOM 与 `#` 标记），否则文件名。
-fn title_from(source: &str, fallback: &str) -> String {
-    source
-        .lines()
-        .map(|l| l.trim_start_matches('\u{feff}').trim())
-        .find(|l| !l.is_empty())
-        .map(|l| l.trim_start_matches('#').trim())
-        .filter(|l| !l.is_empty())
-        .map(|l| l.chars().take(60).collect())
-        .unwrap_or_else(|| fallback.to_string())
 }
 
 /// 装配引擎（run/resume 共用）——装配逻辑在 jojo-app::Host，与 TUI/GUI 共用。
@@ -257,7 +246,7 @@ pub async fn run_workflow(
 /// `jojo resume`
 pub async fn resume_workflow(cfg: &Config, id: &str, goal: bool, yes: bool) -> Result<()> {
     let workspace = std::env::current_dir().context("取当前目录失败")?;
-    let mut store = ArtifactStore::open(&workspace, id)
+    let store = ArtifactStore::open(&workspace, id)
         .with_context(|| format!("打开作业失败: {id}（.jojo/assignments/{id}/ 不存在？）"))?;
 
     if store.phase().is_terminal() {
@@ -265,8 +254,7 @@ pub async fn resume_workflow(cfg: &Config, id: &str, goal: bool, yes: bool) -> R
         println!("工件：jojo artifacts ls {id}");
         return Ok(());
     }
-    store.set_paused(false)?;
-    let definition = load_definition(cfg, false)?;
+    let definition = Host::new(cfg.clone(), workspace).workflow_for(Some(store.meta()))?;
 
     println!(
         "恢复作业 {id}：阶段 {} → 游标 {}",
@@ -276,7 +264,7 @@ pub async fn resume_workflow(cfg: &Config, id: &str, goal: bool, yes: bool) -> R
     let usage = Arc::new(Mutex::new(Usage::default()));
     let mut engine = build_engine(cfg, store, goal, yes, definition)?;
     spawn_event_printer(engine.bus(), Arc::clone(&usage));
-    let outcome = engine.run().await?;
+    let outcome = engine.resume().await?;
     tokio::task::yield_now().await;
     let total_usage = *usage.lock().expect("usage 锁中毒");
     print_outcome(id, &outcome, engine.store(), &total_usage);

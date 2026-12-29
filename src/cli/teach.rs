@@ -1,6 +1,6 @@
 //! M4-4/5 CLI：`jojo teach <id>` 手把手教学 + `jojo teach replay <id>` 回放。
 //!
-//! - 步骤来源：`--steps-file`（markdown）> plan 工件 > analysis 工件；
+//! - 步骤来源：`--steps-file`（markdown）> 已存步骤 > plan 工件 > analysis 工件；
 //! - 演示由视觉回路自主完成（Windows 真实后端；每步截图落
 //!   `artifacts/screenshots/`）；用户跟做后确认，进度落 `teach-progress.json`，
 //!   随时中断随时 `jojo teach <id>` 续教；
@@ -18,6 +18,7 @@ use jojo_tools::teach::{
     TEACH_RECORD_ARTIFACT, TeachIO, TeachStep, load_progress, parse_steps, save_progress,
 };
 
+use jojo_app::work::{TeachSnapshot, load_teaching_steps};
 use jojo_app::{Config, Host, TeachOptions};
 
 #[derive(Subcommand)]
@@ -25,7 +26,7 @@ pub enum TeachCmd {
     /// 对已归档作业开一场手把手教学
     Start {
         id: String,
-        /// markdown 步骤文件（编号列表；缺省从 plan/analysis 工件解析）
+        /// markdown 步骤文件（编号列表；缺省沿用已存步骤或从 plan/analysis 工件解析）
         #[arg(long)]
         steps_file: Option<String>,
         /// 单步演示的最大视觉回路步数（默认 20）
@@ -105,17 +106,7 @@ pub async fn teach(
                 .with_context(|| format!("读取步骤文件失败: {path}"))?;
             parse_steps(&text)
         }
-        None => {
-            // plan 优先，其次 analysis
-            let source = store
-                .latest("plan")
-                .or_else(|| store.latest("analysis"))
-                .map(|(_, text)| text);
-            match source {
-                Some(text) => parse_steps(&text),
-                None => Vec::new(),
-            }
-        }
+        None => load_teaching_steps(&store)?,
     };
     if steps.is_empty() {
         bail!(
@@ -160,7 +151,7 @@ pub async fn teach(
     let done = progress.completed.len();
     println!("\n✅ 教学进度：{done}/{} 步已完成。", steps.len());
     if done < steps.len() {
-        println!("继续：jojo teach {id}");
+        println!("继续：jojo teach start {id}");
     }
     println!("回放：jojo teach replay {id}");
     Ok(())
@@ -189,13 +180,22 @@ pub async fn teach_replay(cfg: &Config, id: &str) -> Result<()> {
             }
         }
         None => {
-            println!("\n（还没有教学记录。jojo teach {id} 开始）");
+            println!("\n（还没有教学记录。jojo teach start {id} 开始）");
         }
     }
 
-    match load_progress(&store).next_pending(usize::MAX) {
-        Some(_) => println!("\n进度：未完成全部步骤。"),
-        None => println!("\n进度：全部步骤已完成。"),
+    let lesson = TeachSnapshot::read(&store)?;
+    let total = lesson.lessons.len();
+    if total == 0 {
+        println!("\n进度：暂无教学步骤。");
+    } else if let Some(next) = lesson.next() {
+        println!(
+            "\n进度：已完成 {}/{total} 步，从第 {} 步继续。",
+            lesson.completed(),
+            next + 1
+        );
+    } else {
+        println!("\n进度：全部步骤已完成。共 {total} 步。");
     }
     Ok(())
 }

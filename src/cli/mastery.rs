@@ -13,9 +13,9 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use clap::Subcommand;
 use jojo_kernel::artifact::ArtifactStore;
-use jojo_llm::Provider;
-use jojo_mastery::{CoachIO, Concept, extract_concepts, generate_cards, generate_report};
+use jojo_mastery::{CoachIO, Concept, generate_cards, generate_report};
 
+use jojo_app::work::{load_concepts, resolve_concepts};
 use jojo_app::{Config, Host};
 
 #[derive(Subcommand)]
@@ -37,9 +37,6 @@ pub enum MasteryCmd {
         model: Option<String>,
     },
 }
-
-/// 概念清单工件逻辑名。
-const CONCEPTS_ARTIFACT: &str = "concepts";
 
 /// CLI 版教练 I/O（stdin/stdout）。
 struct CliCoachIO;
@@ -142,14 +139,12 @@ pub async fn mastery_start(
 
 /// 抽取并落盘概念清单。
 async fn extract_and_save(
-    provider: &Arc<dyn Provider>,
+    provider: &Arc<dyn jojo_app::Provider>,
     store: &mut ArtifactStore,
     model: &str,
 ) -> Result<Vec<Concept>> {
     println!("从作业工件抽取概念…");
-    let concepts = extract_concepts(provider, store, model).await?;
-    let json = serde_json::to_string_pretty(&concepts).context("序列化概念清单失败")?;
-    store.save_artifact(CONCEPTS_ARTIFACT, "json", &json)?;
+    let concepts = resolve_concepts(provider, store, model, true).await?;
     println!("抽到 {} 个概念：", concepts.len());
     for c in &concepts {
         println!(
@@ -163,10 +158,4 @@ async fn extract_and_save(
         );
     }
     Ok(concepts)
-}
-
-/// 从工件读回概念清单。
-fn load_concepts(store: &ArtifactStore) -> Option<Vec<Concept>> {
-    let (_, text) = store.latest(CONCEPTS_ARTIFACT)?;
-    serde_json::from_str(&text).ok()
 }

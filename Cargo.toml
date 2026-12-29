@@ -34,6 +34,9 @@ toml = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 # 计划选型（详见 docs/design.md「技术选型」表）。版本在此统一 pin，
 # 各 crate 通过 `xxx.workspace = true` 引用，升级只改这一处。
 [workspace.dependencies]

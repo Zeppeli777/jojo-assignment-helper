@@ -160,6 +160,9 @@ pub enum Command {
     /// 恢复暂停的作业（状态在 .jojo/assignments/<id>/，断点即文件）
     Resume {
         id: String,
+        /// 初次运行时使用的自定义 workflow YAML
+        #[arg(long)]
+        workflow: Option<String>,
         /// goal 模式（Q9）
         #[arg(long)]
         goal: bool,
@@ -304,6 +307,7 @@ pub async fn dispatch() -> Result<()> {
         }
         Command::Resume {
             id,
+            workflow,
             goal,
             yes,
             provider,
@@ -312,6 +316,9 @@ pub async fn dispatch() -> Result<()> {
         } => {
             let mut cfg = Config::load();
             apply_provider_overrides(&mut cfg, provider, model, base_url);
+            if let Some(w) = workflow {
+                cfg.workflow = Some(w);
+            }
             run::resume_workflow(&cfg, &id, goal, yes).await
         }
         Command::Artifacts { cmd } => {
