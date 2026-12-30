@@ -27,7 +27,10 @@ fn main() -> anyhow::Result<()> {
         let (host, dir) = shot::demo::workspace()?;
         (host, Some(dir))
     } else {
-        (jojo_app::Host::from_cwd(jojo_app::Config::load())?, None)
+        (
+            jojo_app::Host::from_config_or_cwd(jojo_app::Config::load())?,
+            None,
+        )
     };
 
     let [w, h] = shot.window_size();

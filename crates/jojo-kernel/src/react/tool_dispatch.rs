@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use jojo_llm::ToolCall;
 
-use crate::approval::Decision;
+use crate::approval::{ApprovalRequest, Decision};
 use crate::tool::ToolOutput;
 
 use super::loop_driver::ReActAgent;
@@ -65,7 +65,16 @@ impl ReActAgent {
 
         if needs_approval && let Some(gateway) = &self.approval {
             let decision = gateway
-                .check_with_options(&call.name, &target, permission, args.clone(), has_secret)
+                .check_target(
+                    ApprovalRequest {
+                        tool: call.name.clone(),
+                        target: target.clone(),
+                        permission,
+                        args: args.clone(),
+                    },
+                    has_secret,
+                    |edited| tool.approval_target(edited),
+                )
                 .await;
             match decision {
                 Decision::Deny => return ToolOutput::denied(&target),

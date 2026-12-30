@@ -14,7 +14,7 @@ jojo-assignment-helper 是一个纯 Rust 实现的作业 Agent 内核（kernel-f
 | 来源 | 拿走什么 | 在本项目变成 |
 |---|---|---|
 | JojoCode | LangGraph 图式 Agent、工具调用、Handlebars 提示词模板、Ink TUI | 显式状态机 ReAct 循环、`Tool` trait 注册表、`.hbs` 模板原样复用、ratatui TUI |
-| final-project | Workflow Engine、State Machine、Approval Gateway、Artifact Protocol、多角色流水线、REST 语义 | WorkflowEngine、`Phase` 状态机、ApprovalGateway、ArtifactStore（沿用 `assignment.json`/`plan.json`/`report.docx` 结构）、可选 axum REST |
+| final-project | Workflow Engine、State Machine、Approval Gateway、Artifact Protocol、多角色流水线、REST 语义 | WorkflowEngine、`Phase` 状态机、ApprovalGateway、ArtifactStore、REST 与 WebSocket |
 | 你自己的两个 ZCode 技能 | feynman-learning（费曼对话教练）、concept-mastery（专业名词保留讲透） | `jojo-mastery` 模块：费曼追问循环 + 概念卡 + 掌握度报告 |
 
 ## 总体架构
@@ -32,7 +32,10 @@ jojo-assignment-helper/
 │   ├── jojo-workflow/    # 作业流水线：节点=角色 agent（prompt+工具子集+验收器），默认流水线 + YAML 自定义
 │   ├── jojo-mastery/     # 费曼教练、概念卡、掌握度报告
 │   ├── jojo-tui/         # ratatui 前端：会话视图 / 流程进度 / 审批弹窗 / 工件浏览器
-│   └── jojo-server/      # （M4 可选）axum REST，兼容 final-project 的 API 语义，接 dashboard
+│   ├── jojo-app/         # Host 与各前端共享的作业、审批、查询协议
+│   ├── jojo-gui/         # GPUI 桌面端，直接调用 Host
+│   └── jojo-server/      # 本机 REST / WS，沿用 final-project 的流程、审批与事件语义
+├── dashboard/           # React 看板，只通过 REST / WS 消费快照和事件
 └── src/                  # jojo 二进制入口
 ```
 
@@ -73,11 +76,13 @@ pub trait Tool: Send + Sync {
 .jojo/assignments/<id>/
 ├── assignment.json      # 原始需求
 ├── artifacts/
-│   ├── 01-analysis.md   # 每个工件带版本号与产出节点
-│   ├── 02-plan.json
-│   ├── 03-draft.md
-│   ├── 04-review.md
-│   └── report.docx
+│   ├── 01-plan.md
+│   ├── 02-report.md
+│   ├── 02-report.v2.md  # 同一逻辑名保留序号，按修订增加版本
+│   ├── 03-review.md
+│   └── 03-review.v2.md
+├── exports/             # 用户显式导出的副本，不进 Markdown 版本列表
+│   └── 02-report.v2.docx
 └── audit.log
 ```
 
@@ -98,6 +103,12 @@ nodes:
 
 交作业后启动 mastery 工作流：概念抽取 → 费曼对话（追问计数、挑错、直到讲通）→ 概念卡（保留专业名词并讲透，不用通俗说法替换）→ 掌握度报告（讲清了什么 / 卡在哪 / 下次复习什么）。输出为 md 卡片，进同一个 ArtifactStore。
 
+### 7. 本机服务与事件
+
+`Host::start_observed` 与桌面作业通道共用流水线装配、审批回执和恢复逻辑。服务仅记录本进程活动的作业 ID 与一次性回执。节点卡点通过已有的 WorkflowEngine 复核版本与输入，工具调用经过 ApprovalGateway，编辑后的目标仍受硬拦限制。两种决定都写入作业的审计日志。
+
+客户端用 REST 获取快照。WebSocket 只传增量进度，丢帧或重连后重新拉取快照。离线缓存没有 axum 和 tokio-tungstenite，本次用 Hyper 与 Tower 实现服务，保留 Tower Service 接口。具体路径、事件与回环信任边界见 [README](../README.md#本机-rest-与-websocket)。
+
 ## 技术选型
 
 | 用途 | 选型 | 备注 |
@@ -110,7 +121,7 @@ nodes:
 | 文件搜索 | ignore crate | ripgrep 的库形态 |
 | 错误 / 日志 | thiserror + anyhow / tracing | |
 | 索引（可选） | rusqlite | 工件多了再加，M2 前不需要 |
-| docx 导出 | docx-rs，不行就外调 pandoc | Rust docx 生态偏弱，md 优先 |
+| docx 导出 | pulldown-cmark + xml-rs + async_zip | Markdown 为源文件，纯 Rust 生成 OOXML，导出副本与版本工件分离 |
 | 测试 | MockProvider（确定性假 LLM）+ wiremock | 状态机转移可全量表驱动测试 |
 
 ## 里程碑
@@ -119,7 +130,9 @@ nodes:
 - **M1**：ReAct 循环 + 3 个工具（read/write/shell）+ ApprovalGateway + 基础 TUI → 单 Agent 对话式解题可用。
 - **M2**：WorkflowEngine + ArtifactStore + 默认作业流水线 → 一条命令跑完多角色流程，人工确认归档。**这是"内核"成立的里程碑。**
 - **M3**：mastery 模块 + 掌握度报告/概念卡导出。
-- **M4（可选）**：jojo-server（axum REST）+ 移植 final-project 的 React dashboard。
+- **M4**：实验操作与手把手教学。
+- **M5（可选）**：jojo-server REST / WebSocket 与 React dashboard。
+- **M6**：共享前端层与 GPUI 桌面端。
 
 ## 风险与对策
 

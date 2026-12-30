@@ -150,6 +150,29 @@ async fn agent_loop(
                             Err(e) => { let _ = ui_tx.send(UiEvent::Notice(format!("重建失败：{e}"))); }
                         }
                     }
+                    Some(UiCommand::Apply { config, workspace }) => {
+                        if let Some(task) = turn.take() { task.abort(); let _ = task.await; }
+                        events = bus.subscribe();
+                        let host = host_tx.borrow().reconfigured(*config, workspace);
+                        let (approver, new_rx) = ChannelApprover::channel();
+                        match build_agent(&host, approver, &bus) {
+                            Ok(a) => {
+                                approval_rx = new_rx;
+                                agent = Ok(Arc::new(a));
+                                host_tx.send_replace(host.clone());
+                                let _ = ui_tx.send(UiEvent::Reconfigured {
+                                    provider: host.provider_name().to_string(),
+                                    model: host.model(),
+                                });
+                                let _ = ui_tx.send(UiEvent::Notice(
+                                    "已应用模型与工作区配置并重建会话".into(),
+                                ));
+                            }
+                            Err(e) => {
+                                let _ = ui_tx.send(UiEvent::Notice(format!("应用配置失败：{e}")));
+                            }
+                        }
+                    }
                     None => break,
                 }
             }

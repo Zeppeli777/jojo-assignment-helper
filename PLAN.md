@@ -55,7 +55,7 @@
 - [x] **M3-3 概念卡**：md 卡片（定义 / 为什么重要 / 易错点 / 自测题），每概念一张工件；「卡住」概念的卡片会把费曼缺口喂给生成提示词。
 - [x] **M3-4 掌握度报告**：讲清了什么 / 卡在哪 / 下次复习什么，落 `mastery-report` 工件。
 - [x] **M3-5 CLI**：`jojo mastery start <assignment-id> [--max-followups N] [--reextract]`；上限优先级 CLI > env > jojo.toml > 默认 5。
-- [ ] **M3-6 导出**：md 优先（已全程 md）；docx 用 docx-rs、不行外调 pandoc——**可选后置，本轮未做**（Q4：md 一等公民）。
+- [x] **M3-6 导出**：保留 Markdown 原件，`jojo artifacts export <id> [工件名或文件名] [-o 输出.docx]` 与 GPUI 作业、概念卡和掌握度报告共用纯 Rust OOXML 导出。离线解压校验 CRC、XML、中文、排版、版本与非法路径，不依赖 pandoc。
 
 **验收**：一次完整费曼会话产出概念卡 + 掌握度报告，落进同一 ArtifactStore。
 
@@ -71,8 +71,8 @@
 
 ## M5（可选）— REST + Dashboard
 
-- [ ] **M5-1 jojo-server**：axum，对齐 final-project 的 API 语义（workflow 状态查询、审批队列、工件读取），复用 ApprovalGateway 与 EventBus。
-- [ ] **M5-2** 移植 final-project 的 React dashboard。
+- [x] **M5-1 jojo-server 服务功能**。`jojo serve` 提供本机 REST，沿用 final-project 的 workflows 和 approvals/resolve 语义。共用 Host 作业查询、Phase、版本 Diff、Word 下载、运行与恢复、工具和卡点审批及审计。**框架差异**：离线缓存无 axum，实际使用 Hyper 1 + Tower 0.5，原定 axum 接入仍待离线依赖。
+- [x] **M5-2 React 看板**。独立 `dashboard/` 复用 final-project 的流程与审批交互，接入本机 REST 与 WS，支持运行、恢复、审批、进度、工件预览、任意版本 Diff 和 Word 下载。依赖按锁文件离线安装，严格类型检查、生产构建和无头浏览器端到端测试通过。
 - [ ] **M5-3**（工件量大了再上）rusqlite 索引。
 
 ## M6 — GUI 桌面端（GPUI，2026-11-04 新增，2026-12-29 迁移至 GPUI）
@@ -90,7 +90,7 @@
 - [x] **G2 教学面板**。步骤列表、断点与确认进度，标注截图和轨迹图等比缩放，多帧历史回放。桌面端只读取教学材料，确认「我做好了」时校验当前步骤并持久化。支持旧工件、仅文字步骤和 CLI 回放。
 - [x] **G3 作业面板**。原始要求、Phase 与节点状态、工件版本、Markdown / 原文 / 逐行 Diff、启动与恢复、批准 / 拒绝并暂停 / 查看差异。卡点落盘后才请求审批，恢复时重新确认，避免重跑已完成节点。旧作业按阶段、游标与工件找回待批节点。审批期间产物或输入工件变动须重新审阅，过期的窗口不能覆盖已归档状态。
 - [x] **G4 概念掌握面板**。逐概念状态与进度、费曼流式追问和提前总结、概念卡切换、掌握度报告。按轮次保存结构化判定，避免中途退出后混入上轮卡片。
-- [ ] **G5（可选）**：Host 事件序列化走 WebSocket，供 M5 的 web dashboard 复用。
+- [x] **G5**。`/ws/events` 序列化 Host 与 EventBus 的进度，支持多客户端、慢订阅提示、心跳与断开清理。审批与增量事件分开，断线不会批准或拒绝卡点。
 
 **桌面端离线验收**见 [README](README.md#m6-桌面端与离线验收)。`JOJO_GUI_SHOT` 目录模式在临时工作区内用脚本化 MockProvider 构造作业、修订和教学材料，逐场景捕获本应用窗口客户端区域（Windows 使用 `PrintWindow` + `PW_RENDERFULLCONTENT`）。浅色常规与深色紧凑各 16 张，覆盖五个面板、缩放、轨迹、回放、Markdown、Diff、卡片、报告和空状态。没有调用真实桌面后端或外部模型服务。
 
@@ -105,7 +105,10 @@
 ## 当前状态
 
 - ✅ **2026-12-29 · M6 G0–G4（已迁移至 GPUI 0.2.2 + gpui-component 0.5.1）与 M1-7 已完成**。Windows 本地格式、严格 Clippy 和工作区测试全绿，**420 通过，0 失败，0 忽略**。其中 `jojo-app` 43 项（33 单测 + 10 集成）、`jojo-gui` 28 项、CLI 进程回归 5 项、TUI 14 项、Anthropic 本地协议 8 项。完成 GPUI 16 场景离线自截图检查。
-- 可选后续包括 M5 的 REST 与 Dashboard、G5 的 WebSocket 事件传输及 M3-6 的 docx 导出。
+- ✅ **2026-12-30 · M3-6**。离线 Word 导出已接入 CLI 和 GPUI，工作区格式、严格 Clippy 和测试通过（428 项）。另用独立阅读库读取临时文档，未启动 Office 或操作桌面。
+- ✅ **2026-12-30 · M5-1 服务功能与 G5**。三项工作区门禁全绿（Windows 443 项，其中服务端 11 项），覆盖 Tower 请求、真实回环 HTTP/WS、并发、过期回执、硬拦与断线。离线框架差异见 M5-1。
+- ✅ **2026-12-30 · M5-2**。Windows 工作区格式、严格 Clippy 与 443 项测试全绿。独立看板使用真实回环服务和临时 Mock 作业验证审批卡点、断线重连、修订比较、下载和窄屏布局。见 [运行说明与截图](README.md#react-作业看板)。
+- M5-3 索引按工件规模决定。原定 axum 仍待可用的离线依赖，替换传输层时沿用现有 Tower 请求和回环测试。
 
 ### 历史里程碑
 

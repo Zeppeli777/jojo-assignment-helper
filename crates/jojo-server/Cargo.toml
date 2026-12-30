@@ -1,0 +1,30 @@
+[package]
+name = "jojo-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "jojo 作业、审批与事件的本机 REST / WebSocket 薄壳"
+
+[dependencies]
+jojo-app.workspace = true
+jojo-kernel.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+sha1_smol.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tower.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+jojo-llm.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true
+async_zip.workspace = true

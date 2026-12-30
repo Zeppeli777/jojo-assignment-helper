@@ -9,9 +9,10 @@
 //!   `Permission::Gui` 第四权限级；后端 trait 化，测试走录制回放替身）
 //!
 //! 每个工具标注 Permission，由 jojo-kernel 的 ToolRegistry 按角色挂载子集；
-//! md & docx 导出随 mastery 模块（M3）落地。
+//! Markdown → Word 导出仅由前端显式请求，不注册为模型工具。
 
 mod annotate;
+pub mod docx;
 mod gui;
 mod patch;
 mod read;

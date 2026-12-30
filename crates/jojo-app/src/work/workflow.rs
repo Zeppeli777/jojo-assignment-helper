@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
-use jojo_workflow::{CheckpointApprover, NodeDef, RunOutcome, WorkflowDefinition};
+use jojo_workflow::{CheckpointApprover, NodeDef, RunOutcome, WorkflowDefinition, WorkflowEngine};
+use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::{Events, WorkEvent, WorkOutcome};
+use super::{Events, WorkCommand, WorkEvent, WorkOutcome};
 use crate::{
-    ArtifactRef, ArtifactStore, AssignmentMeta, ChannelApprover, EngineOptions, Host, Phase,
+    AgentEvent, ApprovalPrompt, ArtifactRef, ArtifactStore, AssignmentMeta, ChannelApprover,
+    EngineOptions, Host, Phase,
 };
 
 #[derive(Debug)]
@@ -36,7 +38,8 @@ impl CheckpointApprover for Events {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
     Pending,
     Current,
@@ -45,14 +48,14 @@ pub enum NodeStatus {
     Skipped,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct NodeProgress {
     pub id: String,
     pub phase: Phase,
     pub status: NodeStatus,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct WorkflowSnapshot {
     pub meta: AssignmentMeta,
     pub artifacts: Vec<ArtifactRef>,
@@ -107,39 +110,100 @@ fn validate_execution(definition: &WorkflowDefinition) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn run(
-    host: &Host,
-    store: ArtifactStore,
-    definition: WorkflowDefinition,
-    goal: bool,
-    events: &Events,
-) -> Result<WorkOutcome> {
-    let (approver, mut prompts) = ChannelApprover::channel();
-    let (mut engine, _) = host.workflow_engine(
-        store,
-        definition,
-        Box::new(approver),
-        EngineOptions::new(Arc::new(events.clone())).goal(goal),
-    )?;
-    let run = engine.resume_observed(|node, store| {
-        events.send(WorkEvent::NodeStarted {
-            id: node.id.clone(),
-            phase: store.phase(),
+pub(super) struct Job {
+    engine: WorkflowEngine,
+    prompts: mpsc::UnboundedReceiver<ApprovalPrompt>,
+}
+
+impl Job {
+    pub(super) fn prepare(host: &Host, command: WorkCommand, events: &Events) -> Result<Self> {
+        let (store, definition, goal) = match command {
+            WorkCommand::Run {
+                id,
+                title,
+                source,
+                goal,
+            } => {
+                let definition = definition(host, None)?;
+                ensure!(!source.trim().is_empty(), "请填写作业要求");
+                let title = if title.trim().is_empty() {
+                    title_from(&source, &id)
+                } else {
+                    title
+                };
+                (
+                    ArtifactStore::init(host.workspace(), &id, &title, &source)?,
+                    definition,
+                    goal,
+                )
+            }
+            WorkCommand::Resume { id, goal } => {
+                let store = host.open_assignment(&id)?;
+                ensure!(!store.phase().is_terminal(), "作业已归档");
+                let definition = definition(host, Some(store.meta()))?;
+                (store, definition, goal)
+            }
+            _ => anyhow::bail!("此入口仅支持运行或恢复作业"),
+        };
+        let (approver, prompts) = ChannelApprover::channel();
+        let (engine, _) = host.workflow_engine(
+            store,
+            definition,
+            Box::new(approver),
+            EngineOptions::new(Arc::new(events.clone())).goal(goal),
+        )?;
+        Ok(Self { engine, prompts })
+    }
+
+    pub(super) async fn run(mut self, events: &Events) -> Result<WorkOutcome> {
+        let run = self.engine.resume_observed(|node, store| {
+            events.send(WorkEvent::NodeStarted {
+                id: node.id.clone(),
+                phase: store.phase(),
+            });
         });
-    });
-    tokio::pin!(run);
-    loop {
-        tokio::select! {
-            result = &mut run => return Ok(match result? {
-                RunOutcome::Completed => WorkOutcome::Archived,
-                RunOutcome::Paused { node } => WorkOutcome::Paused(node),
-            }),
-            Some(prompt) = prompts.recv() => events.send(WorkEvent::Approval(prompt)),
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                result = &mut run => return Ok(match result? {
+                    RunOutcome::Completed => WorkOutcome::Archived,
+                    RunOutcome::Paused { node } => WorkOutcome::Paused(node),
+                }),
+                Some(prompt) = self.prompts.recv() => events.send(WorkEvent::Approval(prompt)),
+            }
         }
     }
 }
 
+/// 两种通道分开。可丢帧的高频 Agent 事件不能挤掉必须答复的卡点。
+pub struct WorkflowEvents {
+    pub work: mpsc::UnboundedReceiver<WorkEvent>,
+    pub agent: broadcast::Receiver<AgentEvent>,
+}
+
 impl Host {
+    /// 服务端并行请求。作业落盘、装配成功且已订阅 EventBus 才返回。
+    /// 调用方保证同一作业单写；丢弃 work 接收端会取消任务，保留磁盘卡点。
+    pub fn start_observed(&self, command: WorkCommand) -> Result<WorkflowEvents> {
+        let (tx, work) = mpsc::unbounded_channel();
+        let events = Events {
+            tx,
+            notify: Arc::new(|| {}),
+        };
+        let job = Job::prepare(self, command, &events)?;
+        let agent = job.engine.bus().subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = events.tx.closed() => {}
+                result = job.run(&events) => {
+                    events.send(WorkEvent::Finished(result.map_err(|e| format!("{e:#}"))));
+                }
+            }
+        });
+        Ok(WorkflowEvents { work, agent })
+    }
+
     pub fn workflow_snapshot(&self, id: &str) -> Result<WorkflowSnapshot> {
         let store = self.open_assignment(id)?;
         let meta = store.meta().clone();
@@ -212,14 +276,15 @@ impl Host {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
     Equal,
     Insert,
     Delete,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct DiffLine {
     pub kind: ChangeKind,
     pub old_line: Option<usize>,
@@ -227,7 +292,7 @@ pub struct DiffLine {
     pub text: String,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ArtifactDiff {
     pub added: usize,
     pub removed: usize,

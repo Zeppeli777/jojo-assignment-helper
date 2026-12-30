@@ -4,8 +4,7 @@
 //! （provider 选型、工具注册表、审批网关、引擎参数、会话对象）全部在这里，
 //! 写一次，三个前端共用。
 //!
-//! 本轮不做跨进程协议：前端与 Host 同进程直连。等 M5 要 web dashboard 时，
-//! 再把 `AgentEvent`（已 serde）+ 这四个 IO trait 包一层 WebSocket 即可。
+//! 桌面端与 Host 同进程直连。REST / WebSocket 由 jojo-server 消费同一装配和事件。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -116,6 +115,16 @@ impl Host {
         self
     }
 
+    /// 本机看板不继承命令行自动批准、外部模型或个人凭据。保留已注入的离线脚本。
+    pub fn for_offline_dashboard(self) -> Self {
+        let mut host = Self::offline(self.workspace, MockProvider::new("mock"));
+        if let Some(mock) = self.mock {
+            host.mock = Some(mock);
+        }
+        host.config.workflow = self.config.workflow;
+        host
+    }
+
     /// 当前挂载的本地脱敏变量库句柄。
     pub fn vault(&self) -> Arc<Vault> {
         Arc::clone(&self.vault)
@@ -127,16 +136,45 @@ impl Host {
         Ok(Self::new(config, workspace))
     }
 
+    /// 优先使用配置中的 `workspace` 目录（若已存在），否则回退到当前目录。
+    pub fn from_config_or_cwd(config: Config) -> Result<Self> {
+        if let Some(ws) = config.workspace_path() {
+            if ws.is_dir() {
+                return Ok(Self::new(config, ws));
+            }
+            tracing::warn!(
+                path = %ws.display(),
+                "配置的工作区目录不存在，回退到当前目录"
+            );
+        }
+        Self::from_cwd(config)
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
 
-    /// 重新装配时仍留在原工作区。离线脚本不读取真实配置、密钥或凭据库。
+    /// 以新的配置和工作区重建 `Host`，复用当前 `Vault` 句柄并退出离线 mock 模式。
+    pub fn reconfigured(&self, config: Config, workspace: PathBuf) -> Self {
+        Self {
+            config,
+            workspace,
+            vault: Arc::clone(&self.vault),
+            mock: None,
+        }
+    }
+
+    /// 重新装配时优先采用配置中有效的工作区。离线脚本不读取真实配置、密钥或凭据库。
     pub fn reloaded(&self) -> Self {
         if self.mock.is_some() {
             self.clone()
         } else {
-            Self::new(Config::load(), &self.workspace)
+            let config = Config::load();
+            let workspace = config
+                .workspace_path()
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| self.workspace.clone());
+            Self::new(config, workspace)
         }
     }
 
@@ -369,6 +407,30 @@ mod tests {
 
     fn host() -> Host {
         Host::new(Config::default(), std::env::temp_dir()).with_vault(Arc::new(Vault::empty()))
+    }
+
+    #[test]
+    fn offline_dashboard_forgets_configuration_and_rejects_gui_nodes_before_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = Host::offline(dir.path(), MockProvider::new("mock"));
+        h.config.auto_approve = Some(true);
+        h.config.workflow = Some("lesson.yml".into());
+        h.config.provider = Some("openai".into());
+        h.config.api_key = Some("dummy-only".into());
+        std::fs::write(dir.path().join("lesson.yml"),
+            "name: lesson\nnodes:\n  - { id: solve, role: solver, phase: generating, gui: true, outputs: [report] }\n").unwrap();
+        let safe = h.for_offline_dashboard();
+        assert!(!safe.config().auto_approve());
+        assert_eq!(safe.provider_name(), "mock");
+        assert!(safe.config().api_key.is_none());
+        let result = safe.start_observed(crate::work::WorkCommand::Run {
+            id: "hw".into(),
+            title: String::new(),
+            source: "test".into(),
+            goal: true,
+        });
+        assert!(result.err().unwrap().to_string().contains("真实桌面"));
+        assert!(safe.assignments().unwrap().is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # jojo-assignment-helper
 
-> 既能替你写作业，又能教你掌握作业的 Rust Agent 内核。CLI、TUI 和桌面端共用同一套库。
+> 既能替你写作业，又能教你掌握作业的 Rust Agent 内核。CLI、TUI、桌面端和本机服务共用同一套库。
 
 把 [JojoCode](https://github.com/Zeppeli777/JojoCode)（仿 Claude Code 的 TS 编码 Agent）的内核重写为 Rust，并嫁接 [final-project](https://github.com/Zeppeli777/final-project) 的主题——Workflow Engine、状态机、审批网关、工件协议。
 
@@ -22,28 +22,37 @@ infrastructure. The desktop app runs in process and requires no server.
   switch to a numbered trajectory, replay the history and confirm your progress.
   Desktop playback does not capture or control the operating system.
 - **Mastery** — explain concepts to a streaming Feynman coach, then review concept
-  cards, the transcript and a locally generated progress report.
+  cards, the transcript and a locally generated progress report. Export any Markdown
+  artifact to Word offline with `jojo artifacts export <id> [artifact]`.
 - **Offline verification** — set `JOJO_GUI_SHOT` to an output directory. A scripted
   `MockProvider` and a temporary `ArtifactStore` drive 16 views, including empty states.
   HTTP tests for OpenAI-compatible and Anthropic Messages providers use local fixtures.
+- **Local server** — `jojo serve` exposes workflow progress, approvals, artifact
+  versions, Word downloads and a WebSocket progress feed on loopback. It uses
+  an isolated mock provider and requires a trusted local workspace.
+- **Dashboard** — the React app in `dashboard/` uses the same API for live
+  progress, review, version comparisons and approval decisions.
 
 See [PLAN.md](PLAN.md) for milestones and [docs/design.md](docs/design.md) for the architecture.
 
 ## 结构
 
-cargo workspace：7 个库 crate + 2 个二进制（`jojo`、`jojo-gui`）。
+cargo workspace：8 个库 crate + 2 个二进制（`jojo`、`jojo-gui`）。
 
 | crate | 职责 |
 |---|---|
 | `jojo-kernel` | 两态状态机、ReAct 多轮循环（含上下文预算压缩）、ToolRegistry、ApprovalGateway、ArtifactStore、EventBus |
 | `jojo-llm` | `Provider`、脚本化 `MockProvider`、OpenAI 兼容协议、Anthropic Messages、SSE 分片、用量统计与重试 |
-| `jojo-tools` | 内置工具：fs 读/写/patch、shell（Git Bash/PowerShell）、搜索(ignore)、web fetch、web search、computer-use/教学 |
+| `jojo-tools` | 内置工具：fs 读/写/patch、shell（Git Bash/PowerShell）、搜索(ignore)、web fetch、web search、computer-use/教学、Markdown 转 Word |
 | `jojo-workflow` | 作业流水线：精简 3 步默认流水线（plan → solve → review/revise）+ `--fast` 单步直出 + YAML 自定义 |
 | `jojo-mastery` | 费曼教练、单次批量概念卡、零 token 本地掌握度报告 |
 | `jojo-tui` | ratatui 前端：流式会话 / 工具卡片 / 审批弹窗（y/a/n/e） / `/reset` |
 | `jojo-app` | 配置、模型与审批装配，`Host` 只读快照、会话和作业命令/事件、逐行 Diff 与教练状态 |
+| `jojo-server` | 本机 HTTP 和 WebSocket 服务，转发 Host 命令、审批回执与进度事件 |
 | `jojo-gui` | GPUI（`gpui 0.2.2` + `gpui-component 0.5.1`）桌面端，会话、跟做教学、作业流水线、概念掌握、设置和离线自截图 |
 | `src/`（bin `jojo`） | CLI 二进制入口 |
+
+`dashboard/` 是独立的 Vite + React + TypeScript 前端。Rust 工作区构建和已有的 CLI、TUI、GPUI 均不依赖 Node.js。
 
 ## 快速开始
 
@@ -66,6 +75,8 @@ cargo run -- run assignment.md --fast --goal -y   # 极速单步直出 + 全自�
 cargo run -- resume <id>                # 重开待批卡点，自动识别已记录的 --fast 作业
 cargo run -- resume <id> --workflow wf.yml  # 自定义流水线使用原始定义
 cargo run -- artifacts ls [id]          # 工件浏览（show/diff 同族）
+cargo run -- artifacts export <id>      # 导出最新版 report 为 .docx
+cargo run -- serve                      # 仅本机回环，默认 127.0.0.1:8787，离线 mock
 
 # 掌握作业（概念抽取 → 费曼教练 → 单次批量概念卡 → 零 token 掌握度报告）
 cargo run -- mastery start <id>
@@ -84,6 +95,80 @@ cargo run -- teach replay <id>                        # 回放教学记录 + 截
 
 agent 模式默认挂载工具：read / write / patch / shell / search / web_fetch / web_search / vault_list。
 危险操作（write/shell/gui）默认弹审批；涉及 `secret` 敏感变量注入时强制二次审批（绕过会话放行与白名单），审批与 `.jojo/audit.log` 及 LLM 上下文全程仅保留 `{{vault:<key>}}` 占位符，执行输出强制反向脱敏。CLI/TUI 支持 `y`（批准）/ `a`（本次会话放行此类工具）/ `n`（拒绝）/ `e`（编辑参数），或启动时传 `-y`/`--yes`（黑名单仍硬拦）。
+
+## 离线导出 Word
+
+`jojo artifacts export <id> [工件名或完整文件名] [-o 输出.docx]` 直接读取已有的 UTF-8 Markdown 工件。无需模型、凭据、Office 或 pandoc。
+
+```bash
+jojo artifacts ls lab-03
+jojo artifacts export lab-03 report -o 实验报告.docx
+jojo artifacts export lab-03 02-report.v2.md
+jojo artifacts export lab-03 mastery-report
+jojo artifacts export lab-03 card-01
+```
+
+逻辑名默认取最新版。GPUI「作业流水线」的预览和原文页可导出选中的 Markdown 版本，「概念掌握」的概念卡和报告页可导出本轮已发布的内容。点击「导出 Word」后通知会显示文件位置。默认写入 `.jojo/assignments/<id>/exports/`，同名时追加 `-2`、`-3` 等后缀。显式 `-o` 要求父目录已存在且在当前作业的工件目录外，拒绝覆盖。导出不改变原工件、版本号或待批卡点。
+
+纯 Rust 解析 Markdown 并打包 OOXML，支持六级标题、段落、项目符号、编号、加粗、行内代码、表格和代码块。链接保留可见文字，图片保留替代文字，不加载外部资源。公式按文本保留。
+
+## 本机 REST 与 WebSocket
+
+从可信工作区执行 `jojo serve` 或 `jojo serve --bind 127.0.0.1:8787`。端口填 `0` 时由系统分配，启动行打印实际地址。服务读写当前目录的 `.jojo/assignments`，不读取个人配置、凭据库或外部模型，使用回显型 `MockProvider`，不接收客户端提供的 YAML、命令、文件路径或自动批准开关。教学类 `gui: true` 节点不可执行。
+
+**安全边界**　仅允许回环 IP。服务校验 Host、浏览器 Origin 和跨站来源，不开启跨域访问。没有身份验证，同机进程能读取作业并作出审批决定。请勿转发端口、通过公开代理暴露服务或与其他进程同时写入同一作业。
+
+| 请求 | 输入与结果 |
+|---|---|
+| `GET /api/workflows` | 作业数组，含 `id`、`title`、`phase`、`paused` 和本进程的 `running` |
+| `GET /api/workflows/{id}` | `meta`、`nodes`、`artifacts`、`definition_error`、`running`。各节点含阶段与状态 |
+| `POST /api/workflows` | 以 `{"id":"lab","source":"# 实验要求","goal":false}` 新建并运行，`title` 可选 |
+| `POST /api/workflows/{id}/resume` | 空请求体或 `{"goal":false}`。重新呈交待批版本，已有卡点不会因切换 goal 而消失 |
+| `GET /api/workflows/{id}/artifacts` | 版本清单。下方的 `{file}` 可填逻辑名取最新版，也可用清单里的 `file_name` |
+| `GET /api/workflows/{id}/artifacts/{file}` | UTF-8 原文，按纯文本返回 |
+| `GET /api/workflows/{id}/artifacts/{name}/diff?from=1&to=3` | 同一逻辑名跨版本比较，返回 `added`、`removed` 和带新旧行号的 `lines` |
+| `GET /api/workflows/{id}/artifacts/{file}/docx` | 直接下载该 Markdown 版本。`/api/workflows/{id}/report.docx` 下载最新报告。不会在服务端另存副本 |
+| `GET /api/approvals` 或 `GET /api/approvals/pending` | 待审批数组，`kind` 为 `checkpoint` 或 `tool`，包含一次性 `id` 和 `workflow_id` |
+| `POST /api/approvals/{id}/resolve` | `{"action":"approve"}` 或 `{"action":"reject"}`。仅工具审批允许 `{"action":"edit","args":{"path":"notes.md","content":"改稿"}}`，替换完整参数 |
+
+请求体使用 `application/json`，上限 256 KiB，路径段按 UTF-8 编码。启动和恢复返回 `202`，同一作业并发启动、重复使用回执或恢复已归档作业返回 `409`。审批成功响应仅确认回执已送达。引擎会核对工件是否在等待期间被修改，工具编辑后会重新执行硬拦检查。最终结果以作业详情和作业目录的 `audit.log` 为准。服务退出后旧回执失效，重启后用 resume 重新审阅磁盘上的卡点。
+
+`ws://127.0.0.1:8787/ws/events` 仅推送事件，示例为 `{"type":"node:state","workflow_id":"lab","timestamp":123,"data":{"node":"plan","phase":"planning"}}`。覆盖 `workflow:*`、`node:state`、`approval:*`、`tool:*`、`agent:*`。进度消息省略正文、参数及工具输出。断线不代替审批，重连或收到 `stream:lagged` 时重新查询作业和审批队列。跨连接重复决定只执行一次。
+
+本轮离线缓存缺少原定的 axum 与 tokio-tungstenite，实际使用 Hyper 1、Tower 0.5 和只接收控制帧的 WS 推送端。`jojo_server::router` 实现通用 Tower Service。协议沿用 final-project 的 workflows、approvals/resolve 和事件语义，裁掉了任意文件浏览和运行时配置接口。
+
+## React 作业看板
+
+![临时工作区中的 React 看板，显示作业列表、审核卡点、原始要求与实时事件](docs/dashboard.png)
+
+截图来自本机生产预览，使用五份临时 Mock 作业。启动服务时请切换到**要查看的工作区**。以下示例以仓库根目录为工作区。
+
+```bash
+cargo run --offline -- serve --bind 127.0.0.1:8787
+```
+
+另开一个终端进入仓库的 `dashboard/`。以下命令依赖已缓存的 npm 包，验收环境使用 Node.js 24 和 npm 11。
+
+```bash
+cd dashboard
+npm ci --offline --ignore-scripts --no-audit --no-fund
+npm run dev
+```
+
+打开 Vite 打印的本机地址。开发和生产预览（`npm run preview`）都通过同源代理连接 `/api/` 和 `/ws/events`，默认后端端口 8787。如果服务改用 8790，可在启动 Vite 的 PowerShell 会话中指定 `$env:JOJO_SERVER_PORT='8790'`。直接部署 `dist/` 时也要为上述两个路径配置同源反向代理，并限制在回环地址。
+
+- 左侧搜索或切换作业，窄屏下使用顶部下拉框。新建作业只需 ID 与作业要求。阶段、节点状态和版本清单以服务端快照为准。
+- 在「查看审批」中审阅摘要、打开完整工件、批准或拒绝。拒绝卡点会暂停作业，恢复后重新确认。工具审批可编辑 JSON 参数。关闭弹窗保留请求。
+- 在工件阅读器选择版本，切换预览、原文和逐行差异。可交换新旧版本、仅看改动、下载当前版本的 Word 文档。预览禁用原始 HTML 与外部资源加载。
+- 「实时动态」显示本次打开页面后收到的事件。断线自动重连，期间轮询 REST，重连后补拉当前状态。服务重启后，手动恢复已暂停的作业即可重新取得审批请求。
+
+本地回归使用测试专属临时目录和回环随机端口。先在仓库根目录执行 `cargo build --offline -p jojo`，再在 `dashboard/` 执行下列命令。端到端测试使用本机已安装的 Playwright Chromium Headless Shell，不下载浏览器或控制真实桌面。自定义构建目录可用 `JOJO_TEST_BIN` 指定 CLI 绝对路径。
+
+```bash
+npm run typecheck
+npm run build       # 已包含 typecheck，输出到 dist/
+npm run test:e2e    # 使用生产构建、真实 jojo serve 和 MockProvider
+```
 
 ## M6 桌面端与离线验收
 
@@ -152,9 +237,13 @@ REPL 内命令：`/help` `/reset` `/usage` `/exit`（或 Ctrl+D）。界面常�
 
 ## 状态
 
-- **2026-12-29 · M6 G0–G4（已迁移至 GPUI 0.2.2 + gpui-component 0.5.1）和可选 M1-7 已完成**。Windows 本地工作区测试 **420 通过，0 失败，0 忽略**，包括 43 个 `jojo-app` 测试、28 个 GUI 测试、5 个 CLI 进程回归、14 个 TUI 测试和 8 个 Anthropic 协议测试。格式检查与严格 Clippy 均通过。GPUI 16 场景离线自截图已检查，业务验证使用临时作业和 MockProvider，HTTP 协议测试仅访问本机回环地址。
+- **2026-12-30 · M5-2 React 看板已完成**。锁文件离线重装、严格 TypeScript 检查、Vite 生产构建、Playwright 无头 Chromium 端到端验收通过。覆盖 320～1350 像素视口、审批拒绝与恢复、重连、修订、Diff 和 Word 下载。三个 Rust 门禁全绿，Windows 443 项通过。
+- **2026-12-30 · M5-1 服务功能与 G5 已完成**。Hyper + Tower 离线实现，原定 axum 依赖尚未接入。Windows 工作区门禁全绿，443 项通过、0 失败、0 忽略。服务端 11 项覆盖 Tower 请求、随机回环端口的 HTTP/WS、审批与并发错误。另用独立客户端验证 CLI 启动、双卡点审批和中文 Word 下载。
 
 ### 历史里程碑
+
+- **2026-12-30 · M3-6 已完成**。纯 Rust 离线导出已接入 CLI、GPUI。工作区格式检查、严格 Clippy 和 428 项测试通过。测试覆盖 ZIP、XML、中文、排版、工件版本和错误路径。
+- **2026-12-29 · M6 G0–G4（已迁移至 GPUI 0.2.2 + gpui-component 0.5.1）和可选 M1-7 已完成**。Windows 本地工作区测试 **420 通过，0 失败，0 忽略**，包括 43 个 `jojo-app` 测试、28 个 GUI 测试、5 个 CLI 进程回归、14 个 TUI 测试和 8 个 Anthropic 协议测试。格式检查与严格 Clippy 均通过。GPUI 16 场景离线自截图已检查，业务验证使用临时作业和 MockProvider，HTTP 协议测试仅访问本机回环地址。
 
 - 2026-11-03：**M2 完成（内核成立 ★）**——ArtifactStore + Phase 状态机 + WorkflowEngine（节点卡点/goal 模式）+ 默认流水线 + SearchProvider + CLI run/resume/artifacts + 发布 workflow；185 测试全绿。
 - 2026-11-04：**M3 完成（M3-6 可选未做）**——概念抽取 + 费曼教练（结构化判定/追问上限可配）+ 概念卡 + 掌握度报告 + `jojo mastery start`；208 测试全绿。

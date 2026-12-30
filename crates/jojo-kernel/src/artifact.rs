@@ -77,6 +77,10 @@ pub struct PendingCheckpoint {
 }
 
 impl ArtifactRef {
+    pub fn is_markdown(&self) -> bool {
+        self.ext.eq_ignore_ascii_case("md") || self.ext.eq_ignore_ascii_case("markdown")
+    }
+
     /// 文件名：`01-analysis.md` / `01-analysis.v2.md`。
     pub fn file_name(&self) -> String {
         if self.version <= 1 {
@@ -144,6 +148,28 @@ impl std::fmt::Debug for ArtifactStore {
     }
 }
 
+fn reject_link(path: &Path) -> std::io::Result<()> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    #[cfg(windows)]
+    let linked = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT，含 junction
+    };
+    #[cfg(not(windows))]
+    let linked = meta.is_symlink();
+    if linked {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "作业路径不接受链接",
+        ));
+    }
+    Ok(())
+}
+
 /// 原子写：`*.tmp` + rename。
 fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -153,20 +179,46 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
         "{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
+    reject_link(&tmp)?;
     std::fs::write(&tmp, content)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
 impl ArtifactStore {
-    fn validate_id(id: &str) -> Result<(), ArtifactError> {
-        if id.trim().is_empty() || id == "." || id.contains(['/', '\\', ':']) || id.contains("..") {
+    pub fn validate_id(id: &str) -> Result<(), ArtifactError> {
+        if id.trim().is_empty()
+            || id.ends_with(['.', ' '])
+            || id.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            || id.chars().any(char::is_control)
+            || id.contains("..")
+        {
             return Err(ArtifactError::Corrupt {
                 id: id.to_string(),
                 reason: "id 为空或含非法路径字符".into(),
             });
         }
         Ok(())
+    }
+
+    /// 每一层分别验证，避免已有目录联接、文件链接将读写引到另一个作业或工作区外。
+    fn checked_root(workspace: &Path, id: Option<&str>) -> Result<PathBuf, ArtifactError> {
+        let mut root = workspace.to_owned();
+        for part in [".jojo", "assignments"].into_iter().chain(id) {
+            root.push(part);
+            reject_link(&root)?;
+        }
+        if id.is_some() {
+            for name in [
+                "assignment.json",
+                "assignment.json.tmp",
+                "artifacts",
+                "audit.log",
+            ] {
+                reject_link(&root.join(name))?;
+            }
+        }
+        Ok(root)
     }
 
     /// 新建作业：建目录、写 assignment.json。
@@ -177,7 +229,7 @@ impl ArtifactStore {
         source: &str,
     ) -> Result<Self, ArtifactError> {
         Self::validate_id(id)?;
-        let root = workspace.join(ASSIGNMENTS_DIR).join(id);
+        let root = Self::checked_root(workspace, Some(id))?;
         if root.join("assignment.json").exists() {
             return Err(ArtifactError::Exists {
                 id: id.to_string(),
@@ -209,7 +261,7 @@ impl ArtifactStore {
     /// 打开既有作业（进程重启/恢复的入口：状态全从文件读）。
     pub fn open(workspace: &Path, id: &str) -> Result<Self, ArtifactError> {
         Self::validate_id(id)?;
-        let root = workspace.join(ASSIGNMENTS_DIR).join(id);
+        let root = Self::checked_root(workspace, Some(id))?;
         let meta_path = root.join("assignment.json");
         if !meta_path.exists() {
             return Err(ArtifactError::NotFound {
@@ -239,7 +291,7 @@ impl ArtifactStore {
 
     /// 列出全部作业 id（字典序）。
     pub fn list_ids(workspace: &Path) -> Result<Vec<String>, ArtifactError> {
-        let dir = workspace.join(ASSIGNMENTS_DIR);
+        let dir = Self::checked_root(workspace, None)?;
         let mut ids = Vec::new();
         if !dir.exists() {
             return Ok(ids);
@@ -472,7 +524,10 @@ impl ArtifactStore {
         let mut refs = Vec::new();
         if let Ok(entries) = std::fs::read_dir(self.artifacts_dir()) {
             for entry in entries.flatten() {
-                if let Some(found) = parse_artifact_file_name(&entry.file_name().to_string_lossy())
+                if entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && let Some(found) =
+                        parse_artifact_file_name(&entry.file_name().to_string_lossy())
+                    && entry.file_name() == std::ffi::OsStr::new(&found.file_name())
                 {
                     refs.push(found);
                 }
@@ -485,6 +540,16 @@ impl ArtifactStore {
     /// 某逻辑名的全部版本（按版本升序）。
     pub fn versions(&self, name: &str) -> Vec<ArtifactRef> {
         self.list().into_iter().filter(|r| r.name == name).collect()
+    }
+
+    /// 仅匹配清单中的完整文件名或逻辑名，不把前端传入的字符串拼进路径。
+    pub fn resolve(&self, selector: &str) -> Option<ArtifactRef> {
+        let files = self.list();
+        files
+            .iter()
+            .find(|a| a.file_name() == selector)
+            .cloned()
+            .or_else(|| files.into_iter().rev().find(|a| a.name == selector))
     }
 
     /// 某逻辑名的最新版本内容。
@@ -577,6 +642,35 @@ pub fn parse_artifact_file_name(file_name: &str) -> Option<ArtifactRef> {
 mod tests {
     use super::*;
     use crate::phase::{Phase, PhaseEvent};
+
+    #[test]
+    fn selectors_never_interpret_paths_or_temporary_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = ArtifactStore::init(tmp.path(), "中文-作业", "a", "b").unwrap();
+        let v1 = store.save_artifact("report", "md", "一").unwrap();
+        let v2 = store.save_artifact("report", "md", "二").unwrap();
+        assert_eq!(store.resolve("report").unwrap(), v2);
+        assert_eq!(store.resolve(&v1.file_name()).unwrap(), v1);
+        std::fs::write(store.artifacts_dir().join("01-report.v3.md.tmp"), "tmp").unwrap();
+        std::fs::create_dir(store.artifacts_dir().join("01-report.v4.md")).unwrap();
+        assert_eq!(store.list(), [v1, v2]);
+        for id in ["x/../z", r"x\z", "Z:", "a.", "b ", "q\0q"] {
+            assert!(ArtifactStore::validate_id(id).is_err());
+            assert!(store.resolve(id).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_store_or_artifacts_directory_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::init(tmp.path(), "a", "t", "s").unwrap();
+        std::os::unix::fs::symlink(store.root(), store.root().with_file_name("b")).unwrap();
+        assert!(ArtifactStore::open(tmp.path(), "b").is_err());
+        std::fs::remove_dir(store.artifacts_dir()).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), store.artifacts_dir()).unwrap();
+        assert!(ArtifactStore::open(tmp.path(), "a").is_err());
+    }
 
     fn ws() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

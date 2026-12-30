@@ -2,6 +2,7 @@
 //! 丢弃接收端即取消，旧请求的 token 或审批回执不会串到新作业。
 //! 只读查询直接从 Host 重开 store，不创建目录，不触发模型或桌面操作。
 
+mod export;
 mod mastery;
 mod teach;
 mod workflow;
@@ -13,11 +14,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{ApprovalPrompt, ArtifactStore, Host, Phase, TeachStep};
 
+pub use export::{artifact_docx, export_docx};
 pub use mastery::{CoachEvent, CoachState, MasterySnapshot, load_concepts, resolve_concepts};
 pub use teach::{Lesson, TeachSnapshot, load_teaching_steps};
 pub use workflow::{
-    ArtifactDiff, ChangeKind, Checkpoint, DiffLine, NodeProgress, NodeStatus, WorkflowSnapshot,
-    title_from,
+    ArtifactDiff, ChangeKind, Checkpoint, DiffLine, NodeProgress, NodeStatus, WorkflowEvents,
+    WorkflowSnapshot, title_from,
 };
 
 #[derive(Debug, Clone)]
@@ -57,27 +59,8 @@ impl WorkCommand {
 
     async fn execute(self, host: &Host, events: &Events) -> Result<WorkOutcome> {
         match self {
-            Self::Run {
-                id,
-                title,
-                source,
-                goal,
-            } => {
-                let definition = workflow::definition(host, None)?;
-                anyhow::ensure!(!source.trim().is_empty(), "请填写作业要求");
-                let title = if title.trim().is_empty() {
-                    title_from(&source, &id)
-                } else {
-                    title
-                };
-                let store = ArtifactStore::init(host.workspace(), &id, &title, &source)?;
-                workflow::run(host, store, definition, goal, events).await
-            }
-            Self::Resume { id, goal } => {
-                let store = host.open_assignment(&id)?;
-                anyhow::ensure!(!store.phase().is_terminal(), "作业已归档");
-                let definition = workflow::definition(host, Some(store.meta()))?;
-                workflow::run(host, store, definition, goal, events).await
+            cmd @ (Self::Run { .. } | Self::Resume { .. }) => {
+                workflow::Job::prepare(host, cmd, events)?.run(events).await
             }
             Self::ConfirmStep { id, index, step } => {
                 let mut store = host.open_assignment(&id)?;
@@ -115,7 +98,7 @@ pub enum WorkOutcome {
     Reviewed { mastered: usize, total: usize },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AssignmentSummary {
     pub id: String,
     pub title: String,

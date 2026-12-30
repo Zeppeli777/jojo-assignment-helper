@@ -14,33 +14,44 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 /// `jojo.toml` 文件结构（所有字段可选）。
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// shell 工具后端：git-bash（默认）| powershell（S3）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_backend: Option<String>,
     /// 自定义 workflow YAML 路径（缺省用内置默认流水线）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<String>,
     /// 生成声明（Q5：默认关）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disclaimer: Option<bool>,
     /// 费曼追问上限（S4：默认 5，0 = 不限）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_followups: Option<usize>,
     /// 自动放行非只读工具与流水线卡点（等同 `--yes`，永不放行黑名单仍硬拦）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approve: Option<bool>,
+    /// 默认工作区目录（缺省取启动时的当前目录）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// 解析后的最终配置（CLI 覆盖在此之前已经叠加）。
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Config {
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -52,6 +63,14 @@ pub struct Config {
     pub disclaimer: Option<bool>,
     pub max_followups: Option<usize>,
     pub auto_approve: Option<bool>,
+    pub workspace: Option<String>,
+}
+
+/// 用户级全局配置文件路径：`~/.jojo/config.toml`。
+pub fn global_config_path() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| PathBuf::from(home).join(".jojo").join("config.toml"))
 }
 
 /// 配置文件路径：`$JOJO_CONFIG` > `./jojo.toml` > `~/.jojo/config.toml`。
@@ -65,13 +84,62 @@ pub fn default_config_path() -> PathBuf {
     if local.exists() {
         return local;
     }
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let global = PathBuf::from(home).join(".jojo").join("config.toml");
-        if global.exists() {
-            return global;
-        }
+    if let Some(global) = global_config_path()
+        && global.exists()
+    {
+        return global;
     }
     local
+}
+
+/// 保存配置的目标路径：`$JOJO_CONFIG` > 已存在的 `./jojo.toml` > `~/.jojo/config.toml` > `./jojo.toml`。
+pub fn save_config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("JOJO_CONFIG")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    let local = PathBuf::from("jojo.toml");
+    if local.exists() {
+        return local;
+    }
+    global_config_path().unwrap_or(local)
+}
+
+/// 判断路径是否位于用户全局 `~/.jojo/` 目录（默认可安全保存 API Key）。
+pub fn is_global_config_path(path: &Path) -> bool {
+    let Some(global_dir) = global_config_path().and_then(|p| p.parent().map(PathBuf::from)) else {
+        return false;
+    };
+    let candidate = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = std::fs::canonicalize(&global_dir).unwrap_or(global_dir);
+    candidate.starts_with(&root)
+}
+
+/// 检查已有配置文件中是否保存了非空 `api_key`。
+pub fn file_has_api_key(path: &Path) -> bool {
+    Config::read_file(path)
+        .and_then(|f| f.api_key)
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+/// 当前进程环境中生效的 `JOJO_*` 覆盖变量列表。
+pub fn active_env_overrides() -> Vec<&'static str> {
+    const KEYS: &[&str] = &[
+        "JOJO_PROVIDER",
+        "JOJO_MODEL",
+        "JOJO_BASE_URL",
+        "JOJO_API_KEY",
+        "JOJO_SHELL_BACKEND",
+        "JOJO_WORKFLOW",
+        "JOJO_AUTO_APPROVE",
+        "JOJO_MASTERY_MAX_FOLLOWUPS",
+        "JOJO_WORKSPACE",
+    ];
+    KEYS.iter()
+        .copied()
+        .filter(|key| std::env::var(key).is_ok_and(|v| !v.is_empty()))
+        .collect()
 }
 
 impl Config {
@@ -161,7 +229,62 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .or(file.max_followups),
             auto_approve: env_bool("JOJO_AUTO_APPROVE").or(file.auto_approve),
+            workspace: env("JOJO_WORKSPACE").or(file.workspace),
         }
+    }
+
+    /// 工作区目录配置（非空 trim 后转 `PathBuf`）。
+    pub fn workspace_path(&self) -> Option<PathBuf> {
+        self.workspace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// 转为可序列化的 `FileConfig`（`include_api_key == false` 时强制剔除密钥）。
+    pub fn to_file_config(&self, include_api_key: bool) -> FileConfig {
+        FileConfig {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            base_url: self.base_url.clone(),
+            api_key: if include_api_key {
+                self.api_key.clone().filter(|k| !k.trim().is_empty())
+            } else {
+                None
+            },
+            system: self.system.clone(),
+            shell_backend: self.shell_backend.clone(),
+            workflow: self.workflow.clone(),
+            disclaimer: self.disclaimer,
+            max_followups: self.max_followups,
+            auto_approve: self.auto_approve,
+            workspace: self
+                .workspace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    /// 原子保存配置到 TOML 文件（自动创建父目录；Unix 含密钥时设 `0o600`）。
+    pub fn save_to(&self, path: &Path, include_api_key: bool) -> Result<()> {
+        let file_cfg = self.to_file_config(include_api_key);
+        let restrict = file_cfg.api_key.is_some();
+        let text = toml::to_string_pretty(&file_cfg).context("序列化配置 TOML 失败")?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("创建配置目录 {} 失败", parent.display()))?;
+        }
+        let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+        write_config_file(&tmp, text.as_bytes(), restrict)
+            .with_context(|| format!("写入临时配置文件 {} 失败", tmp.display()))?;
+        std::fs::rename(&tmp, path)
+            .with_context(|| format!("覆盖配置文件 {} 失败", path.display()))?;
+        Ok(())
     }
 
     /// provider 名称：显式配置优先；若配了 `base_url` 自动推断为 `openai`；否则默认 `mock`。
@@ -224,6 +347,34 @@ impl Config {
                 _ => "https://api.openai.com/v1".to_string(),
             })
     }
+}
+
+#[cfg(unix)]
+fn write_config_file(path: &Path, bytes: &[u8], restrict: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    if restrict {
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_config_file(path: &Path, bytes: &[u8], _restrict: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -426,5 +577,53 @@ system = "你是助教"
             ..Default::default()
         };
         assert_eq!(inferred.provider_name(), "openai");
+    }
+
+    #[test]
+    fn save_and_reload_roundtrip_respects_include_api_key_and_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+        let cfg = Config {
+            provider: Some("openai".into()),
+            model: Some("deepseek-chat".into()),
+            base_url: Some("https://api.deepseek.com/v1".into()),
+            api_key: Some("sk-secret-roundtrip".into()),
+            shell_backend: Some("powershell".into()),
+            workflow: Some("wf.yml".into()),
+            disclaimer: Some(true),
+            max_followups: Some(3),
+            auto_approve: Some(true),
+            workspace: Some("C:\\work\\hw".into()),
+            system: Some("你是助教".into()),
+        };
+
+        // 不含 api_key 写入时，文件中绝不能出现密钥明文
+        cfg.save_to(&path, false).unwrap();
+        let raw_no_key = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw_no_key.contains("sk-secret-roundtrip"));
+        assert!(!file_has_api_key(&path));
+        let loaded_no_key = Config::merge_with(Config::read_file(&path), fake_env(&[]));
+        assert_eq!(loaded_no_key.api_key, None);
+        assert_eq!(loaded_no_key.provider.as_deref(), Some("openai"));
+        assert_eq!(loaded_no_key.model.as_deref(), Some("deepseek-chat"));
+        assert_eq!(loaded_no_key.shell_backend.as_deref(), Some("powershell"));
+        assert_eq!(loaded_no_key.workflow.as_deref(), Some("wf.yml"));
+        assert_eq!(loaded_no_key.max_followups, Some(3));
+        assert_eq!(loaded_no_key.auto_approve, Some(true));
+        assert_eq!(
+            loaded_no_key.workspace_path(),
+            Some(PathBuf::from("C:\\work\\hw"))
+        );
+
+        // 含 api_key 写入时可完整往返
+        cfg.save_to(&path, true).unwrap();
+        assert!(file_has_api_key(&path));
+        let loaded_with_key = Config::merge_with(Config::read_file(&path), fake_env(&[]));
+        assert_eq!(
+            loaded_with_key.api_key.as_deref(),
+            Some("sk-secret-roundtrip")
+        );
+        assert_eq!(loaded_with_key.system.as_deref(), Some("你是助教"));
+        assert_eq!(loaded_with_key.disclaimer, Some(true));
     }
 }

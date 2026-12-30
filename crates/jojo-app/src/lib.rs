@@ -18,7 +18,10 @@ pub mod session;
 pub mod work;
 
 pub use approval::{ApprovalPrompt, ChannelApprover};
-pub use config::{Config, FileConfig, default_config_path};
+pub use config::{
+    Config, FileConfig, active_env_overrides, default_config_path, file_has_api_key,
+    global_config_path, is_global_config_path, save_config_path,
+};
 pub use host::{EngineOptions, Host, TeachOptions};
 pub use provider::build_provider;
 pub use session::{
@@ -33,8 +36,8 @@ pub use jojo_kernel::approval::{ApprovalRequest, Approver, Decision};
 pub use jojo_kernel::artifact::{ArtifactRef, ArtifactStore, AssignmentMeta};
 pub use jojo_kernel::react::{AgentEvent, EventBus, ReActAgent, ReActConfig, ReactError};
 pub use jojo_kernel::{
-    Permission, Sensitivity, ToolRegistry, Vault, VaultEntry, VaultEntryMeta, default_vault_path,
-    extract_domain, format_placeholder, mask_value, validate_key,
+    Permission, Sensitivity, ToolRegistry, Vault, VaultEntry, VaultEntryMeta, VaultHealth,
+    default_vault_path, extract_domain, format_placeholder, mask_value, validate_key,
 };
 pub use jojo_llm::Provider;
 pub use jojo_mastery::{Concept, ConceptOutcome, ConceptResult, Turn, TurnRole};

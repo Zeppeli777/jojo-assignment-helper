@@ -25,6 +25,113 @@ fn cli(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn serve_documents_and_enforces_loopback_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let help = cli(tmp.path(), &["serve", "--help"]);
+    assert!(help.contains("127.0.0.1:8787"));
+    let result = invoke(tmp.path(), &["serve", "--bind", "0.0.0.0:0"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("回环"));
+    assert!(!tmp.path().join(".jojo").exists());
+}
+
+#[test]
+fn export_reports_cards_and_versions_without_overwriting_the_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut store = ArtifactStore::init(dir, "hw", "中文实验", "实验要求").unwrap();
+    let first = store.save_artifact("report", "md", "# 旧稿").unwrap();
+    let second = store.save_artifact("report", "md", "# 定稿").unwrap();
+    store
+        .save_artifact("mastery-report", "md", "# 掌握度报告")
+        .unwrap();
+    store
+        .save_artifact("card-01", "markdown", "# 混叠")
+        .unwrap();
+    store.finish_node("solve", 1, Some(second)).unwrap();
+    let before = fs::read(store.assignment_path()).unwrap();
+    let files = store.list();
+    let exports = store.root().join("exports");
+    for (selector, name) in [
+        ("report", "01-report.v2.docx"),
+        ("mastery-report", "02-mastery-report.docx"),
+        ("card-01", "03-card-01.docx"),
+    ] {
+        let result = cli(dir, &["artifacts", "export", "hw", selector]);
+        assert!(result.contains(name));
+        assert!(
+            fs::read(exports.join(name))
+                .unwrap()
+                .starts_with(b"PK\x03\x04")
+        );
+    }
+    cli(dir, &["artifacts", "export", "hw"]);
+    assert!(exports.join("01-report.v2-2.docx").is_file());
+    cli(
+        dir,
+        &[
+            "artifacts",
+            "export",
+            "hw",
+            &first.file_name(),
+            "-o",
+            "历史.docx",
+        ],
+    );
+    assert_ne!(
+        fs::read(dir.join("历史.docx")).unwrap(),
+        fs::read(exports.join("01-report.v2.docx")).unwrap()
+    );
+    assert_eq!(store.list(), files);
+    assert_eq!(fs::read(store.assignment_path()).unwrap(), before);
+    assert_eq!(
+        cli(dir, &["artifacts", "show", "hw", &first.file_name()]).trim(),
+        "# 旧稿"
+    );
+}
+
+#[test]
+fn export_rejects_paths_missing_and_non_markdown_artifacts_and_invalid_utf8() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut store = ArtifactStore::init(dir, "hw", "实验", "要求").unwrap();
+    store.save_artifact("report", "md", "正文").unwrap();
+    store.save_artifact("concepts", "json", "[]").unwrap();
+    let bad = store.save_artifact("bad", "md", "x").unwrap();
+    fs::write(bad.path_in(&store.artifacts_dir()), [0xff]).unwrap();
+    fs::write(store.root().join("00-outside.md"), "不在工件目录").unwrap();
+    fs::write(dir.join("existing.docx"), "原文件").unwrap();
+    for (id, name, output) in [
+        ("../hw", "report", "out.docx"),
+        ("hw", "../00-outside.md", "out.docx"),
+        ("hw", "missing", "out.docx"),
+        ("hw", "bad", "out.docx"),
+        ("hw", "concepts", "out.docx"),
+        ("hw", "report", "existing.docx"),
+        ("hw", "report", "out.md"),
+        ("hw", "report", "missing/out.docx"),
+        (
+            "hw",
+            "report",
+            ".jojo/assignments/hw/artifacts/01-report.docx",
+        ),
+    ] {
+        let result = invoke(dir, &["artifacts", "export", id, name, "--output", output]);
+        assert!(!result.status.success(), "{name} {output}");
+    }
+    assert!(
+        !invoke(dir, &["artifacts", "show", "hw", "../00-outside.md"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("existing.docx")).unwrap(),
+        "原文件"
+    );
+    assert!(!dir.join("out.docx").exists() && !dir.join("out.md").exists());
+}
+
+#[test]
 fn resume_rechecks_final_gate_without_repeating_the_node() {
     for (flag, terminal) in [("--fast", "solve"), ("--goal", "review")] {
         let tmp = tempfile::tempdir().unwrap();

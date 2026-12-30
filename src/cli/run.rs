@@ -7,7 +7,7 @@
 //! - goal 模式只保留归档终检；「永不放行」清单任何模式硬拦。
 
 use std::io::{BufRead, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
@@ -42,6 +42,16 @@ pub enum ArtifactsCmd {
         id: String,
         /// 工件逻辑名（analysis）
         name: String,
+    },
+    /// 离线导出 Markdown 报告或概念卡为 Word 文档
+    Export {
+        id: String,
+        /// 逻辑名（report、mastery-report、card-01）或指定版本文件名
+        #[arg(default_value = "report")]
+        artifact: String,
+        /// 另存为新 .docx 文件，默认保存在作业下的 exports 目录
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
 }
 
@@ -304,8 +314,7 @@ fn print_artifact_list(store: &ArtifactStore) {
 }
 
 /// `jojo artifacts`
-pub async fn artifacts_cmd(cfg: &Config, cmd: ArtifactsCmd) -> Result<()> {
-    let _ = cfg;
+pub async fn artifacts_cmd(cmd: ArtifactsCmd) -> Result<()> {
     let workspace = std::env::current_dir().context("取当前目录失败")?;
     match cmd {
         ArtifactsCmd::Ls { id } => match id {
@@ -347,7 +356,10 @@ pub async fn artifacts_cmd(cfg: &Config, cmd: ArtifactsCmd) -> Result<()> {
         },
         ArtifactsCmd::Show { id, artifact } => {
             let store = ArtifactStore::open(&workspace, &id)?;
-            let text = resolve_artifact_text(&store, &artifact)?;
+            let file = store
+                .resolve(&artifact)
+                .with_context(|| format!("作业 {id} 没有工件 {artifact:?}"))?;
+            let text = store.read(&file)?;
             print!("{text}");
             if !text.ends_with('\n') {
                 println!();
@@ -357,24 +369,20 @@ pub async fn artifacts_cmd(cfg: &Config, cmd: ArtifactsCmd) -> Result<()> {
             let store = ArtifactStore::open(&workspace, &id)?;
             diff_artifact(&store, &name)?;
         }
-    }
-    Ok(())
-}
-
-/// 按逻辑名（取最新版）或文件名解析工件内容。
-fn resolve_artifact_text(store: &ArtifactStore, artifact: &str) -> Result<String> {
-    if artifact.contains('-') && artifact.contains('.') {
-        // 看起来是文件名：直接在目录里找
-        let path = store.artifacts_dir().join(artifact);
-        if path.exists() {
-            return std::fs::read_to_string(&path)
-                .with_context(|| format!("读取工件失败: {}", path.display()));
+        ArtifactsCmd::Export {
+            id,
+            artifact,
+            output,
+        } => {
+            let store = ArtifactStore::open(&workspace, &id)?;
+            let file = store
+                .resolve(&artifact)
+                .with_context(|| format!("作业 {id} 没有工件 {artifact:?}"))?;
+            let path = jojo_app::work::export_docx(&store, &file, output.as_deref()).await?;
+            println!("已导出 {}", path.display());
         }
     }
-    store
-        .latest(artifact)
-        .map(|(_, text)| text)
-        .with_context(|| format!("作业 {} 没有工件 {artifact:?}", store.id()))
+    Ok(())
 }
 
 /// 对比工件的相邻版本（git diff --no-index；git 不在则退化提示）。

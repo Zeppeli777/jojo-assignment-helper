@@ -73,6 +73,10 @@ pub enum PanelAction {
     ResolveApproval(Decision),
     SetTheme(ThemeMode),
     Reconfigure,
+    ApplyHost {
+        config: jojo_app::Config,
+        workspace: std::path::PathBuf,
+    },
     DismissNotice,
     Notice(Result<String, String>),
 }

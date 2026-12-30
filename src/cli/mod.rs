@@ -39,6 +39,12 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// 本机离线 REST / WebSocket 服务（仅 MockProvider，不加载配置或凭据）
+    Serve {
+        /// 仅允许回环地址，例如 127.0.0.1:8787
+        #[arg(long, default_value = jojo_server::DEFAULT_BIND)]
+        bind: std::net::SocketAddr,
+    },
     /// 单次问答（默认启用工具 + 流式输出，用完即走）
     Ask {
         /// 要问或要做的任务
@@ -208,6 +214,20 @@ pub enum Command {
 pub async fn dispatch() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        Command::Serve { bind } => {
+            let listener = jojo_server::bind(bind).await?;
+            let host = jojo_app::Host::offline(
+                std::env::current_dir()?,
+                // 回显会包含上游工件，合并瞬时分片，避免一次普通修订就挤满事件总线。
+                jojo_llm::MockProvider::new("mock").chunk_size(128),
+            );
+            println!(
+                "jojo serve · http://{} · 本机离线 Mock，未启用身份验证",
+                listener.local_addr()?
+            );
+            jojo_server::serve(listener, jojo_server::router(host)).await?;
+            Ok(())
+        }
         Command::Ask {
             prompt,
             provider,
@@ -315,10 +335,7 @@ pub async fn dispatch() -> Result<()> {
             }
             run::resume_workflow(&cfg, &id, goal, yes).await
         }
-        Command::Artifacts { cmd } => {
-            let cfg = Config::load();
-            run::artifacts_cmd(&cfg, cmd).await
-        }
+        Command::Artifacts { cmd } => run::artifacts_cmd(cmd).await,
         Command::Mastery { cmd } => match cmd {
             MasteryCmd::Start {
                 id,

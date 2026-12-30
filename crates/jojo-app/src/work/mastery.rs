@@ -23,6 +23,16 @@ pub struct MasterySnapshot {
 }
 
 impl MasterySnapshot {
+    /// 仅为当前轮次已经发布的卡片和报告提供导出入口。
+    pub fn card_name(&self, index: usize) -> Option<String> {
+        self.cards.get(index)?.as_ref()?;
+        Some(format!("{CARD_PREFIX}-{:02}", index + 1))
+    }
+
+    pub fn report_name(&self) -> Option<&'static str> {
+        self.report.as_ref().map(|_| REPORT_ARTIFACT)
+    }
+
     pub fn mastered(&self) -> usize {
         self.results
             .iter()

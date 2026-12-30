@@ -1,7 +1,9 @@
 //! 自截图专用离线数据。用真实命令跑完修订与掌握度会话，全部文件随临时目录释放。
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use jojo_app::work::{CoachEvent, WorkCommand, WorkEvent, WorkOutcome, work_channel};
-use jojo_app::{ArtifactStore, Host};
+use jojo_app::{ArtifactStore, Host, Vault, VaultEntry};
 use jojo_llm::{MockProvider, MockReply, ToolCall};
 
 pub const ID: &str = "lab-03";
@@ -89,7 +91,30 @@ pub fn workspace() -> Result<(Host, tempfile::TempDir)> {
             ),
         ],
     );
-    Ok((Host::offline(dir.path(), chat), dir))
+    Ok((
+        Host::offline(dir.path(), chat).with_vault(demo_vault()?),
+        dir,
+    ))
+}
+
+fn demo_vault() -> Result<Arc<Vault>> {
+    let vault = Vault::in_memory([
+        VaultEntry::profile("student.name", "林同学")
+            .with_description("学生姓名")
+            .with_tags(vec!["student".into()]),
+        VaultEntry::profile("student.id", "2024010088")
+            .with_description("学生学号")
+            .with_tags(vec!["student".into()]),
+        VaultEntry::profile("site.chaoxing.url", "https://passport2.chaoxing.com/login")
+            .with_description("学习通登录网址")
+            .with_domains(vec!["chaoxing.com".into()])
+            .with_tags(vec!["chaoxing".into(), "site".into()]),
+        VaultEntry::secret("site.chaoxing.password", "DemoPass#2026")
+            .with_description("学习通登录密码")
+            .with_domains(vec!["chaoxing.com".into()])
+            .with_tags(vec!["chaoxing".into(), "site".into()]),
+    ])?;
+    Ok(Arc::new(vault))
 }
 
 async fn seed(host: &Host) -> Result<()> {

@@ -55,15 +55,13 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.17"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
+checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.4.3",
  "once_cell",
- "serde",
  "version_check",
  "zerocopy",
 ]
@@ -3719,6 +3717,7 @@ dependencies = [
  "jojo-kernel",
  "jojo-llm",
  "jojo-mastery",
+ "jojo-server",
  "jojo-tools",
  "jojo-tui",
  "jojo-workflow",
@@ -3832,17 +3831,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "jojo-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async_zip",
+ "base64 0.22.1",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jojo-app",
+ "jojo-kernel",
+ "jojo-llm",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha1_smol",
+ "tempfile",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "jojo-tools"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "async_zip",
  "enigo",
  "ignore",
  "image",
  "jojo-kernel",
  "jojo-llm",
+ "pulldown-cmark",
  "regex",
  "reqwest",
+ "roxmltree 0.21.3",
  "schemars",
  "serde",
  "serde_json",
@@ -3853,6 +3881,7 @@ dependencies = [
  "uiautomation",
  "wiremock",
  "xcap",
+ "xml-rs",
 ]
 
 [[package]]
@@ -5656,6 +5685,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "200b9ff220857e53e184257720a14553b2f4aa02577d2ed9842d45d4b9654810"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]

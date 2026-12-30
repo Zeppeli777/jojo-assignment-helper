@@ -39,6 +39,7 @@ pub struct JojoApp {
     pub teaching: Teaching,
     pub workflow: Workflow,
     pub mastery: Mastery,
+    pub settings: panels::settings::SettingsState,
     pub chat: Option<panels::chat::ChatState>,
     pub compact_picker_open: bool,
     pub task: Option<Task>,
@@ -90,6 +91,7 @@ impl JojoApp {
             teaching: Teaching::default(),
             workflow: Workflow::default(),
             mastery: Mastery::default(),
+            settings: panels::settings::SettingsState::default(),
             chat: Some(chat),
             compact_picker_open: false,
             task: None,
@@ -128,10 +130,30 @@ impl JojoApp {
 
     pub fn handle_ui_event(&mut self, event: UiEvent) {
         if matches!(&event, UiEvent::Reconfigured { .. }) && !self.shot.enabled() {
+            let prev_ws = self.host.workspace().to_path_buf();
             self.host = self.bridge.active_host.borrow().clone();
+            let ws_changed = self.host.workspace() != prev_ws.as_path();
+            self.settings.vault.refresh(&self.host.vault());
+            self.settings.model.sync_from_host(&self.host);
             self.session.reset(None);
-            if let Some(id) = self.assignment.as_ref().map(|d| d.meta.id.clone()) {
-                self.select(&id);
+            self.refresh_assignments();
+            if ws_changed {
+                self.assignment = None;
+                self.teaching = Teaching::default();
+                self.workflow = Workflow::default();
+                self.mastery = Mastery::default();
+                if let Some(first_id) = self.assignments.first().map(|s| s.id.clone()) {
+                    self.select(&first_id);
+                }
+            } else if let Some(id) = self.assignment.as_ref().map(|d| d.meta.id.clone()) {
+                if self.assignments.iter().any(|s| s.id == id) {
+                    self.select(&id);
+                } else {
+                    self.assignment = None;
+                    self.teaching = Teaching::default();
+                    self.workflow = Workflow::default();
+                    self.mastery = Mastery::default();
+                }
             }
         }
         let should_scroll = matches!(
@@ -295,7 +317,29 @@ impl JojoApp {
         cx: &mut Context<Self>,
     ) {
         match action {
-            PanelAction::SwitchPanel(panel) => self.panel = panel,
+            PanelAction::SwitchPanel(panel) => {
+                if self.panel == Panel::Settings && panel != Panel::Settings {
+                    if let Some(w) = window {
+                        self.settings.model.clear_sensitive_input(Some(w), cx);
+                        self.settings
+                            .vault
+                            .clear_sensitive_view_with_window(Some(w), cx);
+                    } else {
+                        self.settings.model.clear_sensitive_input(None, cx);
+                        self.settings
+                            .vault
+                            .clear_sensitive_view_with_window(None, cx);
+                    }
+                } else if panel == Panel::Settings && self.panel != Panel::Settings {
+                    let vault = self.host.vault();
+                    self.settings.vault.refresh(&vault);
+                    if !self.settings.model.dirty {
+                        let host = self.host.clone();
+                        self.settings.model.sync_from_host(&host);
+                    }
+                }
+                self.panel = panel;
+            }
             PanelAction::SelectAssignment(id) => {
                 if !self.busy() {
                     self.compact_picker_open = false;
@@ -332,6 +376,14 @@ impl JojoApp {
                     self.bridge.send(UiCommand::Reconfigure);
                 }
             }
+            PanelAction::ApplyHost { config, workspace } => {
+                if !self.busy() && !self.shot.enabled() {
+                    self.bridge.send(UiCommand::Apply {
+                        config: Box::new(config),
+                        workspace,
+                    });
+                }
+            }
             PanelAction::DismissNotice => self.notice = None,
             PanelAction::Notice(res) => self.notice = Some(res),
         }
@@ -361,7 +413,7 @@ impl Render for JojoApp {
             Panel::Teach => panels::teach::render(self, &p, window, cx),
             Panel::Workflow => panels::workflow::render(self, &p, window, cx),
             Panel::Mastery => panels::mastery::render(self, &p, window, cx),
-            Panel::Settings => panels::settings::render(self, &p, cx),
+            Panel::Settings => panels::settings::render(self, &p, window, cx),
         };
 
         let approval_modal = {
@@ -410,6 +462,7 @@ impl Render for JojoApp {
             .font_family(cjk_font_family())
             .child(top_bar)
             .child(layout)
+            .children(gpui_component::Root::render_notification_layer(window, cx))
             .when_some(approval_modal, |el, modal| el.child(modal))
             .into_any_element()
     }

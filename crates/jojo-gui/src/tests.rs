@@ -292,3 +292,59 @@ async fn gpui_test_context_updates_entity(cx: &mut gpui::TestAppContext) {
     });
     assert_eq!(entity.read_with(cx, |s, _| s.0), 1);
 }
+
+#[tokio::test]
+async fn bridge_apply_switches_provider_model_and_workspace_and_rejects_invalid_config() {
+    use crate::bridge::{Bridge, UiCommand, UiEvent};
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let host = jojo_app::Host::offline(dir1.path(), jojo_llm::MockProvider::new("mock"));
+    let mut bridge = Bridge::start(host);
+
+    // 1. 合法切换：更新 provider/model/workspace 并收到 Reconfigured
+    let good = jojo_app::Config {
+        provider: Some("mock".into()),
+        model: Some("custom-offline".into()),
+        workspace: Some(dir2.path().display().to_string()),
+        ..Default::default()
+    };
+    bridge.send(UiCommand::Apply {
+        config: Box::new(good),
+        workspace: dir2.path().to_path_buf(),
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let UiEvent::Reconfigured { provider, model } = bridge.events.recv().await.unwrap() {
+                assert_eq!(provider, "mock");
+                assert_eq!(model, "custom-offline");
+                assert_eq!(bridge.active_host.borrow().workspace(), dir2.path());
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    // 2. 非法切换（openai 缺 key）：保留原 host 并发出错误 Notice
+    let bad = jojo_app::Config {
+        provider: Some("openai".into()),
+        ..Default::default()
+    };
+    bridge.send(UiCommand::Apply {
+        config: Box::new(bad),
+        workspace: dir1.path().to_path_buf(),
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let UiEvent::Notice(msg) = bridge.events.recv().await.unwrap()
+                && msg.contains("应用配置失败")
+            {
+                assert_eq!(bridge.active_host.borrow().workspace(), dir2.path());
+                assert_eq!(bridge.active_host.borrow().provider_name(), "mock");
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}

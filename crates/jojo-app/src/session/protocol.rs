@@ -15,6 +15,11 @@ pub enum SessionCommand {
     Reset,
     /// 重读配置（`jojo.toml` / 环境变量）并重建 agent 会话。
     Reconfigure,
+    /// 直接应用新的配置与工作区并重建 agent 会话（GUI 设置面板用）。
+    Apply {
+        config: Box<crate::Config>,
+        workspace: std::path::PathBuf,
+    },
 }
 
 /// 后台运行时发给前端的状态事件。

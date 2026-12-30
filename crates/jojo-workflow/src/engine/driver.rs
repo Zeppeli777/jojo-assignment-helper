@@ -1,6 +1,7 @@
 //! 流水线游标驱动循环：顺序推进、打回修订、卡点暂停与归档收尾。
 
 use jojo_kernel::phase::Phase;
+use jojo_kernel::{AuditEntry, Decision, Permission, approval::now_ms};
 
 use crate::definition::{NodeDef, Role};
 
@@ -179,15 +180,29 @@ impl WorkflowEngine {
         };
         let reviewed = inputs();
         let summary = self.node_summary(node, &artifact, &text);
+        let target = format!("{}:{}", node.id, artifact.file_name());
+        let record = |decision, source: &str| {
+            self.approval.audit().record(AuditEntry {
+                ts_ms: now_ms(),
+                tool: "checkpoint".into(),
+                target: target.clone(),
+                permission: Permission::Write,
+                decision,
+                source: source.into(),
+            })
+        };
         if !self.checkpoint_approver.confirm(node, &summary).await {
+            record(Decision::Deny, "checkpoint");
             return Ok(Some(RunOutcome::Paused { node: pending.node }));
         }
         if self.store.latest(node.main_output()) != Some((artifact, text))
             || inputs() != reviewed
             || !self.store.approve_checkpoint()?
         {
+            record(Decision::Deny, "checkpoint_stale");
             return Err(EngineError::CheckpointChanged(pending.node));
         }
+        record(Decision::Approve, "checkpoint");
         Ok(None)
     }
 

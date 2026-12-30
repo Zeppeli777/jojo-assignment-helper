@@ -89,7 +89,7 @@ pub struct AuditEntry {
     pub target: String,
     pub permission: Permission,
     pub decision: Decision,
-    /// 决定来源：`never_list` | `whitelist` | `session` | `user`。
+    /// 工具决定来源或节点审批（checkpoint / checkpoint_stale）。
     pub source: String,
 }
 
@@ -293,15 +293,36 @@ impl ApprovalGateway {
         args: Value,
         force_prompt: bool,
     ) -> Decision {
-        let request = ApprovalRequest {
-            tool: tool.to_string(),
-            target: target.to_string(),
-            permission,
-            args,
-        };
+        self.check_target(
+            ApprovalRequest {
+                tool: tool.to_string(),
+                target: target.to_string(),
+                permission,
+                args,
+            },
+            force_prompt,
+            |args| {
+                args.get("command")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            },
+        )
+        .await
+    }
+
+    /// 编辑参数后用工具自己的目标规则再次检查。硬拦决定写入相同的审计链。
+    pub(crate) async fn check_target(
+        &self,
+        mut request: ApprovalRequest,
+        force_prompt: bool,
+        edited_target: impl FnOnce(&Value) -> Option<String> + Send,
+    ) -> Decision {
+        let tool = request.tool.as_str();
+        let target = request.target.as_str();
 
         // 1. 永不放行：硬拦
-        if matches_any(&self.inner.never_allow, target) {
+        if self.forbidden(target) {
             self.decide(&request, &Decision::Deny, "never_list");
             return Decision::Deny;
         }
@@ -335,11 +356,25 @@ impl ApprovalGateway {
         }
         // 4. 人工审批
         let decision = self.inner.approver.request(&request).await;
+        if let Decision::Edit(args) = &decision {
+            let edited = edited_target(args).unwrap_or_else(|| args.to_string());
+            if self.forbidden(&edited) {
+                request.target = edited;
+                request.args = args.clone();
+                self.decide(&request, &Decision::Deny, "never_list");
+                return Decision::Deny;
+            }
+        }
         if !force_prompt && matches!(decision, Decision::ApproveSession) {
             self.allow_session_tool(tool);
         }
         self.decide(&request, &decision, "user");
         decision
+    }
+
+    pub(crate) fn forbidden(&self, target: &str) -> bool {
+        matches_any(&self.inner.never_allow, target)
+            || matches_any(&self.inner.never_allow, target.trim_start())
     }
 
     fn decide(&self, request: &ApprovalRequest, decision: &Decision, source: &'static str) {
@@ -423,6 +458,33 @@ mod tests {
 
     fn gateway(approver: Box<dyn Approver>) -> ApprovalGateway {
         ApprovalGateway::builder(approver).build()
+    }
+
+    #[tokio::test]
+    async fn edited_target_is_checked_before_approval_and_audited_once() {
+        struct Edit;
+        #[async_trait]
+        impl Approver for Edit {
+            async fn request(&self, _: &ApprovalRequest) -> Decision {
+                Decision::Edit(json!({"command":"  BLOCKED test"}))
+            }
+        }
+        let gateway = ApprovalGateway::builder(Box::new(Edit))
+            .never_allow(&["blocked *"])
+            .build();
+        let decision = gateway
+            .check(
+                "shell",
+                "original",
+                Permission::Exec,
+                json!({"command":"original"}),
+            )
+            .await;
+        assert_eq!(decision, Decision::Deny);
+        let entries = gateway.audit().entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, "never_list");
+        assert_eq!(entries[0].target, "  BLOCKED test");
     }
 
     #[tokio::test]

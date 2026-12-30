@@ -5,6 +5,9 @@ edition.workspace = true
 description = "内置工具：fs 读/写/patch、shell（Git Bash/PowerShell 双实现）、搜索(ignore)、web fetch"
 
 [dependencies]
+async_zip = { workspace = true }
+pulldown-cmark = { workspace = true }
+xml-rs = { workspace = true }
 async-trait = { workspace = true }
 ignore = { workspace = true }
 # 图像处理：截图 PNG 编解码 + 教学标注绘制（跨平台纯 Rust）
@@ -27,6 +30,7 @@ uiautomation = "0.25"
 xcap = "0.9"
 
 [dev-dependencies]
+roxmltree = { workspace = true }
 jojo-llm = { workspace = true }
 tempfile = { workspace = true }
 wiremock = { workspace = true }

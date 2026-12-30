@@ -159,7 +159,7 @@ async fn run_loop(
                         app.session.status = AppStatus::Idle;
                         app.dirty = true;
                     }
-                    Some(OutboundMsg::Reconfigure) => {}
+                    Some(OutboundMsg::Reconfigure) | Some(OutboundMsg::Apply { .. }) => {}
                     None => break,
                 }
             }

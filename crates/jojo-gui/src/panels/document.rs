@@ -1,16 +1,47 @@
 //! 工件阅读器。切换文件或版本时查询一次，重绘时复用文本与 Diff。
 
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::{WindowExt as _, notification::Notification};
 use jojo_app::work::{ArtifactDiff, ChangeKind, WorkflowSnapshot};
-use jojo_app::{ArtifactRef, Host};
+use jojo_app::{ArtifactRef, ArtifactStore, Host};
 
 use crate::app::JojoApp;
-use crate::components::{jn_empty, jn_markdown, jn_tab};
-use crate::theme::JnPalette;
+use crate::components::{jn_empty, jn_markdown, jn_small_pill_button, jn_tab};
+use crate::theme::{JnPalette, Tone};
+
+/// 固定点击时的作业和版本，导出期间仍可审阅、切换工件和处理卡点。
+pub(super) fn export_button(
+    assignment: &str,
+    file: &ArtifactRef,
+    p: &JnPalette,
+    cx: &mut Context<JojoApp>,
+) -> AnyElement {
+    let id = assignment.to_owned();
+    let file = file.clone();
+    jn_small_pill_button("export-docx", "导出 Word", Tone::Blue, p)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let workspace = this.host.workspace().to_owned();
+            let (id, file) = (id.clone(), file.clone());
+            let job = cx.background_spawn(async move {
+                let store = ArtifactStore::open(&workspace, &id)?;
+                jojo_app::work::export_docx(&store, &file, None).await
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    let note = match job.await {
+                        Ok(path) => Notification::success(format!("已导出 {}", path.display())),
+                        Err(e) => Notification::error(format!("导出失败：{e:#}")),
+                    };
+                    let _ = cx.update(|window, cx| window.push_notification(note, cx));
+                })
+                .detach();
+        }))
+        .into_any_element()
+}
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -57,7 +88,7 @@ impl Document {
             self.error = Some(e.to_string());
             String::new()
         });
-        if !matches!(file.ext.as_str(), "md" | "markdown") {
+        if !file.is_markdown() {
             self.mode = Mode::Text;
         }
         let versions = data.versions(&file.name);
@@ -104,10 +135,7 @@ impl Document {
             .file
             .as_ref()
             .map_or_else(|| "原始要求".into(), ArtifactRef::file_name);
-        let md = self
-            .file
-            .as_ref()
-            .is_none_or(|a| matches!(a.ext.as_str(), "md" | "markdown"));
+        let md = self.file.as_ref().is_none_or(ArtifactRef::is_markdown);
         let data_for_diff = data.clone();
 
         let mut tabs = div()
@@ -147,6 +175,13 @@ impl Document {
                     }),
                 ),
             );
+        }
+        if let Some(file) = self.file.as_ref().filter(|f| f.is_markdown())
+            && self.mode != Mode::Diff
+            && self.error.is_none()
+            && !self.text.trim().is_empty()
+        {
+            tabs = tabs.child(export_button(&data.meta.id, file, p, cx));
         }
         tabs = tabs.child(
             div()

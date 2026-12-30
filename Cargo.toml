@@ -22,6 +22,7 @@ jojo-workflow = { workspace = true }
 jojo-mastery = { workspace = true }
 jojo-tui = { workspace = true }
 jojo-app = { workspace = true }
+jojo-server = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
@@ -40,6 +41,15 @@ tempfile = { workspace = true }
 # 计划选型（详见 docs/design.md「技术选型」表）。版本在此统一 pin，
 # 各 crate 通过 `xxx.workspace = true` 引用，升级只改这一处。
 [workspace.dependencies]
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+percent-encoding = "2"
+serde_urlencoded = "0.7"
+sha1_smol = "1"
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "default-tls"] }
 eventsource-stream = "0.2"
@@ -55,6 +65,10 @@ toml = "0.8"
 async-trait = "0.1"
 wiremock = "0.6"
 similar = "2.7"
+async_zip = { version = "0.0.17", features = ["deflate"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+xml-rs = "0.8"
+roxmltree = "0.21"
 glob = "0.3"
 handlebars = "6"
 ignore = "0.4"
@@ -74,3 +88,4 @@ jojo-tui = { path = "crates/jojo-tui" }
 jojo-workflow = { path = "crates/jojo-workflow" }
 jojo-mastery = { path = "crates/jojo-mastery" }
 jojo-app = { path = "crates/jojo-app" }
+jojo-server = { path = "crates/jojo-server" }

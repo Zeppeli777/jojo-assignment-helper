@@ -43,6 +43,21 @@ pub struct Mastery {
 }
 
 impl Mastery {
+    fn export_file<'a>(
+        &self,
+        files: &'a [jojo_app::ArtifactRef],
+    ) -> Option<&'a jojo_app::ArtifactRef> {
+        let name = match self.page {
+            Page::Coach => return None,
+            Page::Card => self.snapshot.card_name(self.selected)?,
+            Page::Report => self.snapshot.report_name()?.into(),
+        };
+        files
+            .iter()
+            .rev()
+            .find(|file| file.name == name && file.is_markdown())
+    }
+
     pub fn load(&mut self, snapshot: MasterySnapshot, limit: usize) {
         *self = Self {
             snapshot,
@@ -250,6 +265,12 @@ fn render_controls(
     let reextract = app.mastery.reextract;
     let has_concepts = !app.mastery.snapshot.concepts.is_empty();
     let has_transcript = app.mastery.snapshot.transcript.is_some();
+    let export = app
+        .assignment
+        .as_ref()
+        .filter(|_| !running)
+        .and_then(|data| app.mastery.export_file(&data.artifacts))
+        .map(|file| super::document::export_button(id, file, p, cx));
 
     let right_controls: AnyElement = if running {
         let status = if app.mastery.coach.generating {
@@ -424,6 +445,7 @@ fn render_controls(
                 ))
             }),
         )
+        .children(export)
         .child(div().w(px(1.0)).h(px(16.0)).bg(p.border_default))
         .child(right_controls)
         .into_any_element()
@@ -836,6 +858,22 @@ fn render_bubble(turn: &Turn, short: bool, p: &JnPalette) -> AnyElement {
 mod tests {
     use super::*;
     use jojo_app::{Concept, ConceptResult};
+
+    #[test]
+    fn export_targets_only_published_card_or_report() {
+        let (host, _dir) = crate::shot::demo::workspace().unwrap();
+        let id = crate::shot::demo::ID;
+        let files = host.workflow_snapshot(id).unwrap().artifacts;
+        let mut model = Mastery::default();
+        model.load(host.mastery_snapshot(id).unwrap(), 5);
+        assert!(model.export_file(&files).is_none());
+        model.page = Page::Report;
+        assert_eq!(model.export_file(&files).unwrap().name, "mastery-report");
+        model.select(1);
+        assert_eq!(model.export_file(&files).unwrap().name, "card-02");
+        model.snapshot.cards[1] = None;
+        assert!(model.export_file(&files).is_none());
+    }
 
     #[test]
     fn mastery_states_and_concept_switching() {
