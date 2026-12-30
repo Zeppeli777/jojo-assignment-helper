@@ -2,44 +2,233 @@ name: Release
 
 on:
   push:
-    tags: ["m*", "v*"]
+    branches: [main]
+    tags: ["v*", "m*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag（留空则更新滚动 nightly 预发布版）"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      make_latest: ${{ steps.meta.outputs.make_latest }}
+      generate_notes: ${{ steps.meta.outputs.generate_notes }}
+      is_rolling: ${{ steps.meta.outputs.is_rolling }}
+    steps:
+      - name: 解析发布元数据
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            IS_ROLLING="false"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+            IS_ROLLING="false"
+          else
+            TAG="nightly"
+            IS_ROLLING="true"
+          fi
+
+          if [ "$IS_ROLLING" = "true" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+            MAKE_LATEST="false"
+          else
+            PRERELEASE="false"
+            MAKE_LATEST="true"
+          fi
+
+          if [ "$IS_ROLLING" = "true" ]; then
+            RELEASE_NAME="Nightly (main)"
+            GENERATE_NOTES="false"
+          else
+            RELEASE_NAME="$TAG"
+            GENERATE_NOTES="true"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "release_name=$RELEASE_NAME"
+            echo "prerelease=$PRERELEASE"
+            echo "make_latest=$MAKE_LATEST"
+            echo "generate_notes=$GENERATE_NOTES"
+            echo "is_rolling=$IS_ROLLING"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            target: windows-x64
+            archive: zip
+          - os: ubuntu-latest
+            target: linux-x64
+            archive: tar.gz
+          - os: macos-latest
+            target: macos-arm64
+            archive: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - name: 安装 Rust stable
-        uses: dtolnay/rust-action@stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 依赖
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: 定位 Windows Shader 编译器（fxc.exe）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if ($fxc) {
+            Write-Host "Using fxc.exe: $fxc"
+            "GPUI_FXC_PATH=$fxc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: 安装 GUI 系统依赖（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config gcc g++ clang libssl-dev libzstd-dev \
+            libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev \
+            libvulkan1 mesa-vulkan-drivers libasound2-dev
 
       - name: 测试门禁
         run: cargo test --workspace
 
-      - name: Release 构建
-        run: cargo build --release
+      - name: Release 构建（jojo + jojo-gui）
+        run: cargo build --release -p jojo -p jojo-gui
 
-      - name: 打包（tar.gz，两平台通用）
+      - name: 打包 Windows ZIP
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $pkg = "jojo-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
+          $stage = Join-Path "dist" $pkg
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\jojo.exe" $stage
+          Copy-Item "target\release\jojo-gui.exe" $stage
+          Copy-Item "README.md", "LICENSE" $stage
+          Compress-Archive -Path $stage -DestinationPath "dist\$pkg.zip" -Force
+
+      - name: 打包 Linux / macOS tar.gz
+        if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/jojo.exe dist/jojo
-          else
-            cp target/release/jojo dist/jojo
-          fi
-          tar -czf "dist/jojo-${{ github.ref_name }}-$RUNNER_OS-x64.tar.gz" -C dist jojo
+          set -euo pipefail
+          PKG="jojo-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
+          STAGE="dist/$PKG"
+          mkdir -p "$STAGE"
+          cp target/release/jojo target/release/jojo-gui README.md LICENSE "$STAGE/"
+          chmod +x "$STAGE/jojo" "$STAGE/jojo-gui"
+          tar -czf "dist/$PKG.tar.gz" -C dist "$PKG"
 
-      - name: 发布
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载全部平台产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: 生成 SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 更新滚动 nightly 标签
+        if: needs.prepare.outputs.is_rolling == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git tag -f "${{ needs.prepare.outputs.tag }}" "${{ github.sha }}"
+          git push --force origin "refs/tags/${{ needs.prepare.outputs.tag }}"
+
+      - name: 生成滚动预发布说明
+        if: needs.prepare.outputs.is_rolling == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          cat <<EOF > release-body.md
+          Rolling pre-release automatically built from \`main\` commit \`${SHORT_SHA}\` (${BUILD_TIME}).
+
+          ### Included Binaries
+          - \`jojo\` — CLI & ratatui TUI
+          - \`jojo-gui\` — GPUI desktop app
+
+          ### Downloads
+          - **Windows x64**: \`jojo-${{ needs.prepare.outputs.tag }}-windows-x64.zip\`
+          - **Linux x64**: \`jojo-${{ needs.prepare.outputs.tag }}-linux-x64.tar.gz\`
+          - **macOS Apple Silicon (arm64)**: \`jojo-${{ needs.prepare.outputs.tag }}-macos-arm64.tar.gz\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+          EOF
+
+      - name: 发布滚动预发布版
+        if: needs.prepare.outputs.is_rolling == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.tar.gz
-          generate_release_notes: true
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.release_name }}
+          prerelease: true
+          make_latest: false
+          body_path: release-body.md
+          files: release-assets/*
+
+      - name: 发布正式版 Release
+        if: needs.prepare.outputs.is_rolling != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.release_name }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          make_latest: ${{ needs.prepare.outputs.make_latest }}
+          generate_release_notes: ${{ needs.prepare.outputs.generate_notes }}
+          files: release-assets/*
