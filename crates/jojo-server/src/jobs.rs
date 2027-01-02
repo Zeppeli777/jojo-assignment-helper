@@ -1,5 +1,5 @@
 //! 这里只持有正在执行的作业 ID 与一次性回执。Phase、游标和审批规则均由 Host 驱动。
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use http::StatusCode;
@@ -54,6 +54,10 @@ impl Hub {
 
     pub fn running(&self, id: &str) -> bool {
         self.jobs().contains_key(id)
+    }
+
+    pub fn running_ids(&self) -> BTreeSet<String> {
+        self.jobs().keys().cloned().collect()
     }
 
     pub fn pending(&self) -> Vec<Value> {

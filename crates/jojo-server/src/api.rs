@@ -167,13 +167,15 @@ impl Router {
         let ok = |value| Ok(json_response(StatusCode::OK, value));
         match path.as_slice() {
             ["api", "workflows"] if method == Method::GET => {
+                // 先采样运行态再读磁盘：作业结束时先落盘再从 Hub 移除，反过来会读到旧状态与 running=false。
+                let running = self.hub.running_ids();
                 let items = self
                     .host
                     .assignment_summaries()?
                     .into_iter()
                     .map(|item| {
                         let mut summary = json!(item);
-                        summary["running"] = json!(self.hub.running(&item.id));
+                        summary["running"] = json!(running.contains(&item.id));
                         summary
                     })
                     .collect::<Vec<_>>();
@@ -220,6 +222,8 @@ impl Router {
             }
             ["api", "workflows", id] if method == Method::GET => {
                 let id = decode(id)?;
+                // 先采样运行态再读磁盘，避免任务刚好落盘退出后返回陈旧 phase + running=false。
+                let running = self.hub.running(&id);
                 let mut snapshot = self.host.workflow_snapshot(&id)?;
                 // 定义错误可能含本地路径或自定义 YAML 原文。
                 if snapshot.definition_error.is_some() {
@@ -227,7 +231,7 @@ impl Router {
                 }
                 let mut value = json!(snapshot);
                 value["artifacts"] = artifacts(&snapshot.artifacts);
-                value["running"] = json!(self.hub.running(&id));
+                value["running"] = json!(running);
                 ok(value)
             }
             ["api", "workflows", id, tail @ ..] if method == Method::GET => {
